@@ -1,4 +1,4 @@
-.PHONY: build run run-fake run-fake-b test test-integration migrate lint fmt up down logs smoke
+.PHONY: build run run-fake run-fake-b test test-integration migrate lint fmt up down logs smoke metrics-check
 
 build:
 	go build -trimpath -o bin/gateway ./cmd/gateway
@@ -43,3 +43,6 @@ logs:
 
 smoke:
 	scripts/smoke.sh
+
+metrics-check:
+	scripts/metrics_check.sh

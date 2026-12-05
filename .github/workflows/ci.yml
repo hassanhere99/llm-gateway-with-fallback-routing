@@ -86,6 +86,8 @@ jobs:
           exit 1
       - name: Smoke test
         run: scripts/smoke.sh
+      - name: Metrics, Prometheus and Grafana check
+        run: scripts/metrics_check.sh
       - name: Logs on failure
         if: failure()
         run: docker compose logs

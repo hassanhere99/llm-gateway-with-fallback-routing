@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "8080:8080"
+      # Metrics are not part of the public API: loopback only, for scripts/metrics_check.sh
+      # and ad-hoc curl. Prometheus scrapes gateway:9090 over the compose network.
+      - "127.0.0.1:9090:9090"
     environment:
       GATEWAY_CONFIG: /etc/gateway/config.yaml
       LOG_LEVEL: info
@@ -101,6 +104,42 @@ services:
       start_period: 2s
     restart: unless-stopped
 
+  # Host port 9091 because the gateway's own metrics port is published on 9090.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      # Long enough for the dashboard's month-to-date cost panel.
+      - --storage.tsdb.retention.time=35d
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Local development only: anonymous visitors get Viewer access and the admin password
+  # defaults to a public value. Never expose this service or reuse these settings.
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: dark
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
   # Opt-in local models: docker compose --profile ollama up. Not a dependency of the
   # default stack.
   ollama:
@@ -114,4 +153,6 @@ services:
 
 volumes:
   pgdata:
+  promdata:
+  grafanadata:
   ollama:
