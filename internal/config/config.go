@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -46,8 +48,99 @@ type Config struct {
 	Server    Server              `yaml:"server"`
 	Providers map[string]Provider `yaml:"providers"`
 	// Models maps a client-facing alias to its ordered list of upstream targets.
-	Models  map[string][]Target `yaml:"models"`
-	Breaker Breaker             `yaml:"breaker"`
+	Models map[string][]Target `yaml:"models"`
+	// Pricing is keyed by "provider/model" (see Config.PriceOf).
+	Pricing map[string]Price `yaml:"pricing"`
+	Breaker Breaker          `yaml:"breaker"`
+	Ledger  Ledger           `yaml:"ledger"`
+}
+
+// Ledger configures the asynchronous usage-event writer.
+type Ledger struct {
+	// BatchSize is the number of events that triggers an immediate flush.
+	BatchSize int `yaml:"batch_size"`
+	// FlushInterval is the longest an event waits before being written.
+	FlushInterval Duration `yaml:"flush_interval"`
+	// Buffer is the channel capacity; events beyond it are dropped, never blocked on.
+	Buffer int `yaml:"buffer"`
+}
+
+// Price is what a model costs in micro-USD (1e-6 USD) per 1M tokens. The YAML holds
+// decimal USD per 1M tokens; it is converted once, at load, so all money math at
+// runtime is integer.
+type Price struct {
+	Input  int64
+	Output int64
+}
+
+// maxPriceMicro caps a price at 1,000,000 USD per 1M tokens, which keeps every product
+// of a price and a plausible token count far from int64 overflow and catches typos.
+const maxPriceMicro = 1_000_000 * 1_000_000
+
+// UnmarshalYAML implements yaml.Unmarshaler. Prices are read from the scalar's text, never
+// through a float, so "0.15" is exactly 150000 micro-USD.
+func (p *Price) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: price must be a mapping like { input: 3.00, output: 15.00 }", node.Line)
+	}
+	var gotIn, gotOut bool
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k, v := node.Content[i], node.Content[i+1]
+		if v.Kind != yaml.ScalarNode {
+			return fmt.Errorf("line %d: price %s must be a number", v.Line, k.Value)
+		}
+		micro, err := ParseMicroUSD(v.Value)
+		if err != nil {
+			return fmt.Errorf("line %d: price %s: %w", v.Line, k.Value, err)
+		}
+		switch k.Value {
+		case "input":
+			p.Input, gotIn = micro, true
+		case "output":
+			p.Output, gotOut = micro, true
+		default:
+			return fmt.Errorf("line %d: unknown price field %q (want input or output)", k.Line, k.Value)
+		}
+	}
+	if !gotIn || !gotOut {
+		return fmt.Errorf("line %d: price needs both input and output", node.Line)
+	}
+	return nil
+}
+
+// ParseMicroUSD converts a non-negative decimal USD string with at most 6 fractional
+// digits ("3", "0.15", "15.00") to micro-USD.
+func ParseMicroUSD(s string) (int64, error) {
+	whole, frac, _ := strings.Cut(s, ".")
+	if whole == "" || len(whole) > 7 || len(frac) > 6 || !digits(whole) || !digits(frac) || (strings.Contains(s, ".") && frac == "") {
+		return 0, fmt.Errorf("%q is not a non-negative decimal with at most 6 fractional digits", s)
+	}
+	w, _ := strconv.ParseInt(whole, 10, 64)
+	var f int64
+	if frac != "" {
+		f, _ = strconv.ParseInt((frac + "000000")[:6], 10, 64)
+	}
+	micro := w*1_000_000 + f
+	if micro > maxPriceMicro {
+		return 0, fmt.Errorf("%q is above the maximum of 1000000 USD per 1M tokens", s)
+	}
+	return micro, nil
+}
+
+func digits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// PriceOf returns the price of a target; ok is false if none is configured (validation
+// guarantees one for every target in Models).
+func (c *Config) PriceOf(t Target) (Price, bool) {
+	p, ok := c.Pricing[t.Provider+"/"+t.Model]
+	return p, ok
 }
 
 // DefaultFirstByteTimeout applies to targets that do not set first_byte_timeout.
@@ -115,6 +208,7 @@ func defaults() Config {
 			ShutdownTimeout: Duration(20 * time.Second),
 		},
 		Breaker: Breaker{FailureThreshold: 5, Cooldown: Duration(30 * time.Second)},
+		Ledger:  Ledger{BatchSize: 200, FlushInterval: Duration(time.Second), Buffer: 10000},
 	}
 }
 
@@ -169,8 +263,18 @@ func (c *Config) validate() error {
 	if c.Breaker.Cooldown <= 0 {
 		errs = append(errs, errors.New("breaker.cooldown must be > 0"))
 	}
+	if c.Ledger.BatchSize < 1 {
+		errs = append(errs, errors.New("ledger.batch_size must be >= 1"))
+	}
+	if c.Ledger.FlushInterval <= 0 {
+		errs = append(errs, errors.New("ledger.flush_interval must be > 0"))
+	}
+	if c.Ledger.Buffer < 1 {
+		errs = append(errs, errors.New("ledger.buffer must be >= 1"))
+	}
 	errs = append(errs, c.validateProviders()...)
 	errs = append(errs, c.validateModels()...)
+	errs = append(errs, c.validatePricing()...)
 	return errors.Join(errs...)
 }
 
@@ -222,4 +326,26 @@ func (c *Config) validateModels() []error {
 		}
 	}
 	return errs
+}
+
+// validatePricing requires a price for every target, so cost accounting never silently
+// treats an unpriced model as free. All missing entries are reported together.
+func (c *Config) validatePricing() []error {
+	missing := map[string]bool{}
+	for _, targets := range c.Models {
+		for _, t := range targets {
+			if _, ok := c.PriceOf(t); !ok {
+				missing[t.Provider+"/"+t.Model] = true
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(missing))
+	for k := range missing {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return []error{fmt.Errorf("pricing: no price for %s (add provider/model entries under pricing)", strings.Join(keys, ", "))}
 }

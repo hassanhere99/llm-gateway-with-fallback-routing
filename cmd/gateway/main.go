@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/budget"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
@@ -41,8 +42,10 @@ func main() {
 		err = runTeams(os.Args[2:])
 	case "keys":
 		err = runKeys(os.Args[2:])
+	case "usage":
+		err = runUsage(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (want serve, migrate, teams, keys or healthcheck)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (want serve, migrate, teams, keys, usage or healthcheck)\n", cmd)
 		os.Exit(2)
 	}
 	if errors.Is(err, flag.ErrHelp) {
@@ -103,9 +106,22 @@ func serve() error {
 	}
 	defer func() { _ = limiter.Close() }()
 
+	spend, err := budget.New(ctx, os.Getenv("REDIS_URL"), st, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = spend.Close() }()
+
+	// Closed explicitly after the HTTP server drains (so in-flight requests' events are
+	// queued first); the defer covers early error returns and is a no-op after that.
+	ledger := budget.NewWriter(st, cfg.Ledger, log)
+	defer closeLedger(ledger, log, cfg.Server.ShutdownTimeout.Std())
+
 	app := server.New(cfg, providers, log)
 	app.Auth = authn.Middleware
 	app.Limiter = limiter
+	app.Budget = spend
+	app.Ledger = ledger
 	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}, {Name: "redis", Fn: limiter.Ping}}
 	srv := app.HTTP()
 	errc := make(chan error, 1)
@@ -129,8 +145,20 @@ func serve() error {
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server: %w", err)
 	}
+	closeLedger(ledger, log, cfg.Server.ShutdownTimeout.Std())
 	log.Info("stopped")
 	return nil
+}
+
+func closeLedger(w *budget.Writer, log *slog.Logger, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := w.Close(ctx); err != nil {
+		log.Error("usage ledger did not flush before the deadline", "error", err)
+	}
+	if n := w.Dropped(); n > 0 {
+		log.Warn("usage events were dropped", "count", n)
+	}
 }
 
 // buildProviders constructs an adapter for every provider that some model target uses.

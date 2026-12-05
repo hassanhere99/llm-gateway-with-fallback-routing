@@ -21,6 +21,18 @@ models:                    # alias -> ordered targets, tried in order; first_byt
     - { provider: openai, model: gpt-4.1-mini }
     - { provider: ollama, model: llama3.2 }
 
+pricing:                   # USD per 1M tokens, key = provider/model. EXAMPLE VALUES: verify against each
+                           # provider's price list. Every target above needs an entry (0 is fine for local models).
+  anthropic/claude-sonnet-4-5: { input: 3.00, output: 15.00 }
+  openai/gpt-4.1:              { input: 2.00, output: 8.00 }
+  openai/gpt-4.1-mini:         { input: 0.40, output: 1.60 }
+  ollama/llama3.2:             { input: 0, output: 0 }
+
+ledger:                    # usage events -> Postgres, written asynchronously in batches
+  batch_size: 200          # flush as soon as this many events are queued
+  flush_interval: 1s       # ...or after this long
+  buffer: 10000            # queue capacity; events beyond it are dropped, never blocked on
+
 breaker:                   # per provider
   failure_threshold: 5     # consecutive failures that open the circuit
   cooldown: 30s            # how long it stays open before one probe request is let through

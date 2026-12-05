@@ -14,6 +14,16 @@ models:
   broken:
     - { provider: fake-a, model: fail-500 }
 
+# Small non-zero prices (USD per 1M tokens) so spend is visible in `gateway usage`.
+pricing:
+  fake-a/ok:        { input: 1.00, output: 2.00 }
+  fake-a/fail-500:  { input: 1.00, output: 2.00 }
+  fake-b/ok:        { input: 1.50, output: 3.00 }
+
+# Short flush so scripts/smoke.sh does not wait long for usage rows.
+ledger:
+  flush_interval: 500ms
+
 # Low values so scripts/smoke.sh can watch the breaker open in a few requests.
 breaker:
   failure_threshold: 3

@@ -15,6 +15,7 @@ docker compose exec -T gateway /gateway keys create --team demo --name dev   # p
 curl localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $KEY" \
   -d '{"model":"default","messages":[{"role":"user","content":"hi"}]}'
+docker compose exec -T gateway /gateway usage --team demo   # month-to-date spend and request count
 make logs                        # JSON access logs
 make down
 ```

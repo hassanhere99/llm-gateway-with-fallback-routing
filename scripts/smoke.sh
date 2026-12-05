@@ -25,6 +25,7 @@ $GATEWAY_CLI teams create --name "$TEAM" --budget-usd 50 --rpm 600 --tpm 1000000
 # shellcheck disable=SC2086
 KEY=$($GATEWAY_CLI keys create --team "$TEAM" --name smoke 2>/dev/null | grep -o 'lgw_[A-Za-z0-9_-]*' | head -1)
 [ -n "$KEY" ] || fail "could not create an API key"
+MAIN_KEY=$KEY
 
 # chat ALIAS [stream]: leaves status in $status, headers in $tmp/h, body in $tmp/b.
 chat() {
@@ -118,5 +119,32 @@ expect "4th request" "$status" 429
 jq -e '.error.type == "rate_limit_error" and .error.code == "rpm_exceeded"' "$tmp/b" >/dev/null || fail "bad 429 body: $(cat "$tmp/b")"
 retry=$(header Retry-After)
 case "$retry" in ''|*[!0-9]*) fail "Retry-After = '$retry', want whole seconds" ;; esac
+
+echo "8. budget: a team with a tiny budget gets 402 budget_exceeded"
+BROKE_TEAM="smoke-budget-$(date +%s)-$$"
+# 0.0001 USD is the smallest budget the CLI accepts (4 decimals); the 4096-token default
+# completion reservation alone costs far more than that at the compose prices.
+# shellcheck disable=SC2086
+$GATEWAY_CLI teams create --name "$BROKE_TEAM" --budget-usd 0.0001 --rpm 600 --tpm 1000000 >/dev/null
+# shellcheck disable=SC2086
+KEY=$($GATEWAY_CLI keys create --team "$BROKE_TEAM" --name smoke 2>/dev/null | grep -o 'lgw_[A-Za-z0-9_-]*' | head -1)
+[ -n "$KEY" ] || fail "could not create the tiny-budget team's key"
+chat default
+expect "tiny budget" "$status" 402
+jq -e '.error.type == "insufficient_quota" and .error.code == "budget_exceeded"' "$tmp/b" >/dev/null || fail "bad 402 body: $(cat "$tmp/b")"
+
+echo "9. usage ledger: three requests add three rows and some spend"
+KEY=$MAIN_KEY
+usage_field() { # usage_field FIELD: value from `gateway usage` for the main team
+  # shellcheck disable=SC2086
+  $GATEWAY_CLI usage --team "$TEAM" | awk -v f="$1:" '$1 == f { print $2 }'
+}
+sleep 2 # let earlier events flush (ledger.flush_interval is 500ms in the compose config)
+before=$(usage_field requests)
+for _ in 1 2 3; do chat default; expect status "$status" 200; done
+sleep 2
+after=$(usage_field requests)
+expect "usage_events rows added" "$((after - before))" 3
+expect "spend recorded" "$([ "$(usage_field spend_usd)" != "0.000000" ] && echo yes || echo no)" yes
 
 echo "smoke test passed"

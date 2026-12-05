@@ -2,11 +2,9 @@ package server
 
 import (
 	"context"
-	"errors"
 	"math"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
@@ -20,12 +18,7 @@ type RateLimiter interface {
 	Debit(ctx context.Context, teamID string, tpmLimit, tokens int) error
 }
 
-const (
-	typeRateLimit = "rate_limit_error"
-	// afterRequestTimeout bounds post-response accounting, which runs on a context
-	// detached from the request because the client may already be gone.
-	afterRequestTimeout = time.Second
-)
+const typeRateLimit = "rate_limit_error"
 
 // admit applies the team's rate limits. It returns false after writing the response when
 // the request must not proceed.
@@ -81,52 +74,4 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, p auth.Principal,
 	}
 	api.WriteError(w, http.StatusTooManyRequests, typeRateLimit, code, msg)
 	return false
-}
-
-// usage is what the handler observed of a response, for post-response accounting.
-type usage struct {
-	reported  *api.Usage
-	textBytes int
-}
-
-func (u *usage) observeResponse(resp *api.ChatResponse) {
-	u.reported = resp.Usage
-	for _, c := range resp.Choices {
-		u.textBytes += len(c.Message.Content)
-	}
-}
-
-func (u *usage) observeChunk(c *api.ChatChunk) {
-	if c.Usage != nil {
-		u.reported = c.Usage
-	}
-	for _, ch := range c.Choices {
-		u.textBytes += len(ch.Delta.Content)
-	}
-}
-
-// completionTokens prefers the provider's number and falls back to a text-length
-// estimate (stream cut short, provider without usage).
-func (u *usage) completionTokens() int {
-	if u.reported != nil {
-		return u.reported.CompletionTokens
-	}
-	return ratelimit.EstimateCompletionTokens(u.textBytes)
-}
-
-// afterRequest is the single place for accounting that happens once a response is over,
-// whether it completed, failed or the client left. Later phases add budget settlement and
-// the usage ledger here. It runs synchronously so work finishes before shutdown, on a
-// short context that survives the request's cancellation.
-func (s *Server) afterRequest(reqCtx context.Context, p auth.Principal, _ *api.ChatRequest, u *usage) {
-	if s.Limiter == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), afterRequestTimeout)
-	defer cancel()
-	// The prompt was charged up front from an estimate; only completion tokens are
-	// debited here (the bucket may go negative by design).
-	if err := s.Limiter.Debit(ctx, p.TeamID, p.TPMLimit, u.completionTokens()); err != nil && !errors.Is(err, context.Canceled) {
-		s.log.ErrorContext(ctx, "tpm debit failed", "error", err, "team", p.TeamName, "request_id", RequestIDFrom(reqCtx))
-	}
 }
