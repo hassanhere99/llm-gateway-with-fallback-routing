@@ -95,4 +95,28 @@ chat broken
 expect status "$status" 502
 jq -e '.error.type == "upstream_error"' "$tmp/b" >/dev/null
 
+echo "7. rate limits: x-ratelimit headers, then 429 with Retry-After after --rpm 3"
+chat default
+expect status "$status" 200
+for h in x-ratelimit-limit-requests x-ratelimit-remaining-requests x-ratelimit-limit-tokens x-ratelimit-remaining-tokens; do
+  [ -n "$(header $h)" ] || fail "missing $h header"
+done
+expect "limit-requests" "$(header x-ratelimit-limit-requests)" 600
+LIMITED_TEAM="smoke-rl-$(date +%s)-$$"
+# shellcheck disable=SC2086
+$GATEWAY_CLI teams create --name "$LIMITED_TEAM" --budget-usd 50 --rpm 3 --tpm 1000000 >/dev/null
+# shellcheck disable=SC2086
+LIMITED_KEY=$($GATEWAY_CLI keys create --team "$LIMITED_TEAM" --name smoke 2>/dev/null | grep -o 'lgw_[A-Za-z0-9_-]*' | head -1)
+[ -n "$LIMITED_KEY" ] || fail "could not create the rate-limited team's key"
+KEY=$LIMITED_KEY
+for i in 1 2 3; do
+  chat default
+  expect "request $i of 3" "$status" 200
+done
+chat default
+expect "4th request" "$status" 429
+jq -e '.error.type == "rate_limit_error" and .error.code == "rpm_exceeded"' "$tmp/b" >/dev/null || fail "bad 429 body: $(cat "$tmp/b")"
+retry=$(header Retry-After)
+case "$retry" in ''|*[!0-9]*) fail "Retry-After = '$retry', want whole seconds" ;; esac
+
 echo "smoke test passed"
