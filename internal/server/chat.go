@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
@@ -135,8 +136,11 @@ func (s *Server) logAttempts(ctx context.Context, alias string, meta router.Meta
 	if t := meta.Answered; t.Provider != "" {
 		answered = t.Provider + "/" + t.Model
 	}
-	s.log.InfoContext(ctx, "chat routed",
-		"alias", alias, "attempts", meta.Summary(), "provider", answered, "request_id", id)
+	attrs := []any{"alias", alias, "attempts", meta.Summary(), "provider", answered, "request_id", id}
+	if p, ok := auth.PrincipalFrom(ctx); ok {
+		attrs = append(attrs, "team", p.TeamName, "key_prefix", p.KeyPrefix)
+	}
+	s.log.InfoContext(ctx, "chat routed", attrs...)
 }
 
 func writeEvent(w io.Writer, rc *http.ResponseController, v any) error {
