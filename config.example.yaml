@@ -1,0 +1,7 @@
+# Example gateway configuration. Secrets never go here; they come from the environment.
+server:
+  addr: ":8080"            # public API listener
+  metrics_addr: ":9090"    # Prometheus listener (separate so it is never public)
+  max_body_bytes: 1048576  # request body limit (1 MiB)
+  request_timeout: 120s    # whole request, including failover
+  shutdown_timeout: 20s    # grace period for in-flight requests on SIGTERM

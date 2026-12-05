@@ -1,0 +1,17 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      GATEWAY_CONFIG: /etc/gateway/config.yaml
+      LOG_LEVEL: info
+    volumes:
+      - ./config.example.yaml:/etc/gateway/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "/gateway", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+    restart: unless-stopped
