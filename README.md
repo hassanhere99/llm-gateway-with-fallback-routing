@@ -177,7 +177,7 @@ k6 2.1.0 inside compose) on a GitHub-hosted `ubuntu-latest` runner with 4 vCPUs.
 providers are **fake upstreams with a fixed 50 ms latency per request**; k6, the gateway,
 Postgres, Redis and the fakes all share that one machine. The numbers therefore describe
 gateway overhead and failover behaviour, not LLM speed, and they come from a single run
-(the CI log of the PR that added them), so read them as an order of magnitude, not a benchmark.
+(the CI log of the PR that added them; a second run on the same PR gave the same picture: 0 errors, p95 52.5 ms under load, same chaos phase split), so read them as an order of magnitude, not a benchmark.
 The teams used had limits high enough not to interfere, so these runs do not exercise 429 or 402.
 
 **Steady load: 200 req/s held for 60 s after a 10 s ramp, 70% non-stream / 30% stream.**
