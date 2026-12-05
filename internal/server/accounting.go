@@ -79,6 +79,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request, p auth.Principa
 		u.reservation = &res
 		return true
 	case errors.As(err, &exceeded):
+		s.metrics.BudgetRejected.WithLabelValues(p.TeamName).Inc()
 		api.WriteError(w, http.StatusPaymentRequired, typeInsufficientQuota, "budget_exceeded",
 			"monthly budget exceeded for this team; remaining this month: $"+budget.FormatUSD(exceeded.RemainingMicro))
 	case ctx.Err() != nil:
@@ -167,6 +168,8 @@ func (s *Server) afterRequest(reqCtx context.Context, p auth.Principal, req *api
 			s.log.ErrorContext(ctx, "budget settle failed", "error", err, "team", p.TeamName, "request_id", id)
 		}
 	}
+
+	s.metrics.ObserveRequest(p.TeamName, u.alias, answered.Provider, u.status, time.Since(u.start), prompt, completion, cost)
 
 	if s.Ledger != nil {
 		s.Ledger.Record(budget.Event{

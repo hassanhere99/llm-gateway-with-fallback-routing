@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/redisx"
+
 	"github.com/alicebob/miniredis/v2"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
@@ -20,12 +22,12 @@ func newTestLimiter(t *testing.T) (*Limiter, *testRedis) {
 	t.Helper()
 	mr := &testRedis{Miniredis: miniredis.RunT(t), now: time.Now()}
 	mr.SetTime(mr.now)
-	l, err := New(context.Background(), "redis://"+mr.Addr()+"/0")
+	rdb, err := redisx.Open(context.Background(), "redis://"+mr.Addr()+"/0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
-	return l, mr
+	t.Cleanup(func() { _ = rdb.Close() })
+	return New(rdb), mr
 }
 
 func advance(mr *testRedis, d time.Duration) {
@@ -199,15 +201,6 @@ func TestKeysExpire(t *testing.T) {
 	advance(mr, 130*time.Second)
 	if mr.Exists(rpmKey("t1")) || mr.Exists(tpmKey("t1")) {
 		t.Fatal("idle keys not expired")
-	}
-}
-
-func TestNewFailsFast(t *testing.T) {
-	if _, err := New(context.Background(), ""); err == nil {
-		t.Fatal("empty url accepted")
-	}
-	if _, err := New(context.Background(), "redis://127.0.0.1:1/0"); err == nil {
-		t.Fatal("unreachable redis accepted")
 	}
 }
 

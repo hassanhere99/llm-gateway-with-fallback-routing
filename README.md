@@ -41,6 +41,54 @@ models:
     - { provider: ollama, model: llama3.2 }
 ```
 
+## Observability
+
+`make up` also starts Prometheus and Grafana (local development only: Grafana allows
+anonymous Viewer access and its admin password defaults to `admin`, override with
+`GRAFANA_ADMIN_PASSWORD`).
+
+| What | URL |
+| --- | --- |
+| Grafana dashboard "LLM Gateway" | http://localhost:3000/d/llm-gateway |
+| Prometheus | http://localhost:9091 (9091 because 9090 is the gateway's own metrics port) |
+| Raw gateway metrics | http://127.0.0.1:9090/metrics (loopback only; never on the public port 8080) |
+
+Metrics are served by a separate listener (`server.metrics_addr`), use a dedicated
+registry, and label by team **name** only: never key ids, key prefixes or request ids.
+`gateway_requests_total{code}` is the outcome recorded in the usage ledger, so a stream
+that failed after the client already got its `200` status line counts as `502`, and a
+client that left mid-stream as `499`. Requests refused before reaching a provider (429, 402)
+are counted by `gateway_ratelimited_total` and `gateway_budget_rejected_total` instead.
+
+What each dashboard panel answers:
+
+- **Request rate by status code**: is traffic healthy, and where do errors come from?
+- **Latency p50/p95/p99 by provider** and **TTFT p95**: which provider is slow?
+- **Failovers per second by reason**: why are we leaving a provider (5xx, 429, timeout, network, auth)?
+- **Circuit breaker state**: which providers are currently skipped?
+- **Spend rate** and **month-to-date cost by team**: who is spending, and how fast?
+- **Rejections**: which teams hit rate limits or their budget?
+- **Ledger dropped / usage estimated**: is spend accounting complete? Both should stay 0.
+
+Useful queries:
+
+```promql
+# error ratio over 5m (provider failures and mid-stream cuts)
+sum(rate(gateway_requests_total{code=~"5.."}[5m])) / sum(rate(gateway_requests_total[5m]))
+
+# p95 latency per provider
+histogram_quantile(0.95, sum by (le, provider) (rate(gateway_request_duration_seconds_bucket[5m])))
+
+# USD spent per team this month (Prometheus keeps 35 days in compose)
+sum by (team) (increase(gateway_cost_usd_total[30d]))
+
+# providers whose breaker is open right now
+gateway_breaker_state == 2
+```
+
+`scripts/metrics_check.sh` (also run in CI after the smoke test) asserts the metrics, the
+Prometheus target and the provisioned dashboard.
+
 ## Development
 
 ```

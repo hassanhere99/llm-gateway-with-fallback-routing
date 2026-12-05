@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
@@ -36,6 +37,7 @@ type Server struct {
 	Ledger UsageRecorder
 
 	cfg     *config.Config
+	metrics *metrics.Metrics
 	router  *router.Router
 	log     *slog.Logger
 	started time.Time
@@ -44,8 +46,14 @@ type Server struct {
 }
 
 // New returns a Server. providers is keyed by the provider names used in cfg.
-func New(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger) *Server {
-	return &Server{cfg: cfg, router: router.New(cfg, providers, log), log: log, started: time.Now()}
+func New(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger, m *metrics.Metrics) *Server {
+	return &Server{cfg: cfg, metrics: m, router: router.New(cfg, providers, log, m), log: log, started: time.Now()}
+}
+
+// BreakerState returns a provider's breaker state as the gateway_breaker_state value.
+func (s *Server) BreakerState(providerName string) float64 {
+	st, _ := s.router.BreakerState(providerName)
+	return float64(st)
 }
 
 // HTTP returns the http.Server for the public API port.

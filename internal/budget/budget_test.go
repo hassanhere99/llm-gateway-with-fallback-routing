@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/redisx"
+
 	"github.com/alicebob/miniredis/v2"
 )
 
@@ -34,12 +36,12 @@ func (c *clock) now() time.Time { return c.t }
 func newTestBudget(t *testing.T, sum *fakeSummer, clk *clock) (*Budget, *miniredis.Miniredis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
-	b, err := New(context.Background(), "redis://"+mr.Addr()+"/0", sum, clk.now)
+	rdb, err := redisx.Open(context.Background(), "redis://"+mr.Addr()+"/0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.Close() })
-	return b, mr
+	t.Cleanup(func() { _ = rdb.Close() })
+	return New(rdb, sum, clk.now), mr
 }
 
 func at(s string) *clock {
