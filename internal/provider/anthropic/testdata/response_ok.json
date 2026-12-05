@@ -1,0 +1,1 @@
+{"id":"msg_01xyz","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"Hello"},{"type":"tool_use","id":"t","name":"n","input":{}},{"type":"text","text":" there"}],"stop_reason":"max_tokens","stop_sequence":null,"usage":{"input_tokens":20,"cache_creation_input_tokens":7,"cache_read_input_tokens":3,"output_tokens":9}}
