@@ -18,6 +18,8 @@ type fake struct {
 	// mode overrides per-model behaviour for every request until changed: "ok",
 	// "fail_<status>" or "slow_<duration>".
 	mode string
+	// latency is added to every chat response, on top of any slow behaviour.
+	latency time.Duration
 }
 
 func newFake(log *slog.Logger) *fake { return &fake{log: log, mode: "ok"} }
@@ -116,8 +118,8 @@ func (f *fake) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if b.delay > 0 {
-		t := time.NewTimer(b.delay)
+	if delay := b.delay + f.latency; delay > 0 {
+		t := time.NewTimer(delay)
 		defer t.Stop()
 		select {
 		case <-t.C:

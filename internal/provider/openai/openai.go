@@ -19,8 +19,7 @@ import (
 )
 
 const (
-	errorBodyLimit   = 1024
-	maxResponseBytes = 32 << 20
+	errorBodyLimit = 1024
 )
 
 // Client talks to one OpenAI-compatible endpoint.
@@ -137,7 +136,7 @@ func (c *Client) Chat(ctx context.Context, model string, req *api.ChatRequest) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out api.ChatResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
+	if err := json.NewDecoder(provider.LimitBody(resp.Body)).Decode(&out); err != nil {
 		pe := c.netError(ctx, err)
 		pe.Message = "invalid response body"
 		return nil, pe

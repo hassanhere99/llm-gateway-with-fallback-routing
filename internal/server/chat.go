@@ -22,7 +22,6 @@ const typeInvalidRequest = "invalid_request_error"
 const statusClientClosedRequest = 499
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.Server.MaxBodyBytes)
 	req, err := api.DecodeChatRequest(r.Body)
 	if err == nil {
 		err = req.Validate()

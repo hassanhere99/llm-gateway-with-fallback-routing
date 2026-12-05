@@ -286,3 +286,18 @@ func TestHealthz(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+func TestBaseLatency(t *testing.T) {
+	f := newFake(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	f.latency = 80 * time.Millisecond
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	for _, stream := range []string{"false", "true"} {
+		start := time.Now()
+		got := status(t, srv, `{"model":"m","stream":`+stream+`,`+msgs+`}`)
+		if got != 200 || time.Since(start) < 80*time.Millisecond {
+			t.Errorf("stream=%s: status %d after %v, want 200 after >= 80ms", stream, got, time.Since(start))
+		}
+	}
+}

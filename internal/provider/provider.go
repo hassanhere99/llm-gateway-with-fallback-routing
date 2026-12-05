@@ -3,7 +3,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 )
@@ -52,3 +54,35 @@ func (e *Error) Error() string {
 
 // Unwrap returns the underlying error, if any.
 func (e *Error) Unwrap() error { return e.Err }
+
+// MaxResponseBytes caps a non-streaming upstream body. Responses are decoded into memory,
+// so without a cap a misbehaving provider could exhaust it.
+const MaxResponseBytes = 10 << 20
+
+// ErrResponseTooLarge is returned by LimitBody once a body passes MaxResponseBytes.
+var ErrResponseTooLarge = errors.New("upstream response exceeds the size limit")
+
+// LimitBody wraps an upstream body so reading past MaxResponseBytes fails loudly. A plain
+// io.LimitReader would end the body early and surface as a confusing "unexpected EOF".
+func LimitBody(r io.Reader) io.Reader { return &limitedBody{r: r, left: MaxResponseBytes} }
+
+type limitedBody struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *limitedBody) Read(p []byte) (int, error) {
+	if l.left < 0 {
+		return 0, ErrResponseTooLarge
+	}
+	// Reading one byte more than the cap is how overflow is told apart from an exact fit.
+	if int64(len(p)) > l.left+1 {
+		p = p[:l.left+1]
+	}
+	n, err := l.r.Read(p)
+	l.left -= int64(n)
+	if l.left < 0 {
+		return n, ErrResponseTooLarge
+	}
+	return n, err
+}

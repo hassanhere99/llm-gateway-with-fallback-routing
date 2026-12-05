@@ -151,22 +151,32 @@ func serve() error {
 	case <-ctx.Done():
 	}
 
+	// Order matters: stop accepting and drain requests first (their usage events are
+	// queued as they finish), then flush the ledger, then close the stores it and the
+	// handlers depend on. Metrics stay up until last so the final drain is scrapeable.
 	log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout.Std())
+	timeout := cfg.Server.ShutdownTimeout.Std()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+		// Streams that outlive shutdown_timeout are cut so the process can exit.
+		log.Warn("in-flight requests did not drain in time; closing connections", "error", err)
+		_ = srv.Close()
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server: %w", err)
 	}
+	closeLedger(ledger, log, timeout)
+	if err := rdb.Close(); err != nil {
+		log.Warn("closing redis", "error", err)
+	}
+	pool.Close()
 	if err := msrv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("metrics shutdown: %w", err)
+		_ = msrv.Close()
 	}
 	if err := <-merrc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("metrics server: %w", err)
 	}
-	closeLedger(ledger, log, cfg.Server.ShutdownTimeout.Std())
 	log.Info("stopped")
 	return nil
 }

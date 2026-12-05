@@ -15,6 +15,10 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
 
+// maxHeaderBytes is far below net/http's 1 MiB default; an API key and a few headers are
+// all a legitimate client sends.
+const maxHeaderBytes = 32 << 10
+
 // Check is a named readiness probe, e.g. "postgres" or "redis".
 type Check struct {
 	Name string
@@ -64,6 +68,7 @@ func (s *Server) HTTP() *http.Server {
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    maxHeaderBytes,
 		// No WriteTimeout: it is a hard deadline on the whole response and would cut
 		// off long SSE streams. Per-request deadlines come from request_timeout instead.
 	}
@@ -79,7 +84,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Request ID is outermost so every log line has it; the access log wraps recovery so
 	// a recovered panic is logged as the 500 it produced.
-	var h http.Handler = mux
+	h := bodyLimit(s.cfg.Server.MaxBodyBytes)(mux)
 	h = recoverer(s.log)(h)
 	h = accessLog(s.log)(h)
 	h = requestID(h)
