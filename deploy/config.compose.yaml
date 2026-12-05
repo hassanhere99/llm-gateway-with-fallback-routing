@@ -1,0 +1,13 @@
+# Config used by docker compose and CI: every alias is served by the fake upstream.
+server:
+  addr: ":8080"
+  metrics_addr: ":9090"
+
+providers:
+  fake: { type: openai, base_url: "http://fakeprovider:8081/v1" }
+
+models:
+  default:
+    - { provider: fake, model: ok }
+  broken:
+    - { provider: fake, model: fail-500 }

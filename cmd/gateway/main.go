@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/server"
 )
 
@@ -57,10 +59,15 @@ func serve() error {
 		return err
 	}
 
+	providers, err := buildProviders(cfg)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	srv := server.New(cfg.Server, log)
+	srv := server.New(cfg, providers, log).HTTP()
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", srv.Addr)
@@ -84,6 +91,28 @@ func serve() error {
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// buildProviders constructs an adapter for every provider that some model target uses.
+func buildProviders(cfg *config.Config) (map[string]provider.Provider, error) {
+	out := make(map[string]provider.Provider)
+	for _, targets := range cfg.Models {
+		for _, t := range targets {
+			if _, done := out[t.Provider]; done {
+				continue
+			}
+			pc := cfg.Providers[t.Provider]
+			switch pc.Type {
+			case config.TypeOpenAI:
+				out[t.Provider] = openai.New(t.Provider, pc.BaseURL, pc.APIKey())
+			case config.TypeAnthropic:
+				return nil, fmt.Errorf("provider %q: anthropic adapter not implemented yet", t.Provider)
+			default:
+				return nil, fmt.Errorf("provider %q: unknown type %q", t.Provider, pc.Type)
+			}
+		}
+	}
+	return out, nil
 }
 
 // healthcheck exists because the distroless image has no curl for Docker HEALTHCHECK.

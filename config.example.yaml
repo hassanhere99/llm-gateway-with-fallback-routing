@@ -1,7 +1,22 @@
-# Example gateway configuration. Secrets never go here; they come from the environment.
+# Example gateway configuration for real providers. Secrets never go here; they come from
+# the environment (api_key_env names the variable). The process refuses to start if a
+# named variable is empty. docker compose uses deploy/config.compose.yaml instead.
 server:
   addr: ":8080"            # public API listener
   metrics_addr: ":9090"    # Prometheus listener (separate so it is never public)
   max_body_bytes: 1048576  # request body limit (1 MiB)
   request_timeout: 120s    # whole request, including failover
   shutdown_timeout: 20s    # grace period for in-flight requests on SIGTERM
+
+providers:
+  openai:    { type: openai,    base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
+  anthropic: { type: anthropic, base_url: "https://api.anthropic.com", api_key_env: ANTHROPIC_API_KEY }  # adapter lands in phase 2
+  ollama:    { type: openai,    base_url: "http://ollama:11434/v1" }  # no key needed
+
+models:                    # alias -> ordered targets (only the first is used until failover lands)
+  smart:
+    - { provider: anthropic, model: claude-sonnet-4-5, first_byte_timeout: 15s }
+    - { provider: openai,    model: gpt-4.1,           first_byte_timeout: 15s }
+  fast:
+    - { provider: openai, model: gpt-4.1-mini }
+    - { provider: ollama, model: llama3.2 }
