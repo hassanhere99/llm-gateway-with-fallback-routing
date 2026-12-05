@@ -10,7 +10,10 @@ Work in progress — see [docs/PLAN.md](docs/PLAN.md) for the design and deliver
 ```
 make up                          # build and start via Docker Compose
 curl localhost:8080/healthz      # {"status":"ok"}
+docker compose exec -T gateway /gateway teams create --name demo --budget-usd 50 --rpm 60 --tpm 100000
+docker compose exec -T gateway /gateway keys create --team demo --name dev   # prints the key once
 curl localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
   -d '{"model":"default","messages":[{"role":"user","content":"hi"}]}'
 make logs                        # JSON access logs
 make down
@@ -43,9 +46,10 @@ models:
 make lint test                   # golangci-lint + go test -race ./...
 make run-fake                    # fake OpenAI-compatible upstream on :8081
 make run-fake-b                  # a second one on :8082 (the failover target)
-make run                         # gateway on :8080 pointing at both (deploy/config.compose.yaml)
+make migrate                     # needs DATABASE_URL; `serve` never migrates by itself
+make run                         # gateway on :8080 (needs DATABASE_URL) pointing at both (deploy/config.compose.yaml)
 make smoke                       # failover + breaker checks; against `make up` or the local setup
-                                 # (locally: FAKE_A=http://localhost:8081 make smoke)
+                                 # (locally: FAKE_A=http://localhost:8081 GATEWAY_CLI="go run ./cmd/gateway" make smoke)
 ```
 
 Requires Go 1.24+ and golangci-lint v2.

@@ -1,10 +1,11 @@
-.PHONY: build run run-fake run-fake-b test test-integration lint fmt up down logs smoke
+.PHONY: build run run-fake run-fake-b test test-integration migrate lint fmt up down logs smoke
 
 build:
 	go build -trimpath -o bin/gateway ./cmd/gateway
 	go build -trimpath -o bin/fakeprovider ./cmd/fakeprovider
 
 # Runs the gateway against a local fakeprovider (start two with `make run-fake` and `make run-fake-b`).
+# Needs DATABASE_URL (see .env.example) with the schema applied via `make migrate`.
 run:
 	sed -e 's#http://fakeprovider-a:8081#http://127.0.0.1:8081#' -e 's#http://fakeprovider-b:8081#http://127.0.0.1:8082#' deploy/config.compose.yaml > /tmp/gateway.local.yaml
 	GATEWAY_CONFIG=/tmp/gateway.local.yaml go run ./cmd/gateway serve
@@ -20,6 +21,9 @@ test:
 
 test-integration:
 	go test -race -tags integration ./...
+
+migrate:
+	go run ./cmd/gateway migrate
 
 lint:
 	golangci-lint run
