@@ -187,8 +187,8 @@ CREATE TABLE teams (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name               text NOT NULL UNIQUE,
   monthly_budget_usd numeric(12,4) NOT NULL,      -- 0 = blocked
-  rpm_limit          integer NOT NULL,
-  tpm_limit          integer NOT NULL,
+  rpm_limit          integer NOT NULL,      -- 0 = blocked
+  tpm_limit          integer NOT NULL,      -- 0 = blocked
   created_at         timestamptz NOT NULL DEFAULT now()
 );
 
@@ -196,7 +196,7 @@ CREATE TABLE api_keys (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   team_id     uuid NOT NULL REFERENCES teams(id),
   name        text NOT NULL,
-  prefix      text NOT NULL,                  -- first 8 chars, for humans/logs
+  prefix      text NOT NULL,                  -- first 12 chars incl. "lgw_", for humans/logs
   key_hash    bytea NOT NULL UNIQUE,          -- sha256(full key)
   created_at  timestamptz NOT NULL DEFAULT now(),
   revoked_at  timestamptz
@@ -229,7 +229,7 @@ Redis keys (all with TTL so nothing leaks forever):
 
 | Key | Type | Purpose |
 |---|---|---|
-| `rl:{team}:rpm` / `rl:{team}:tpm` | hash {tokens, ts} | token buckets |
+| `rl:{team}:rpm` / `rl:{team}:tpm` | hash {tokens, ts_ms} | token buckets; ~125s TTL refreshed on use. The TPM bucket floors at `-limit` after a post-response debit |
 | `spend:{team}:{YYYY-MM}` | int (micro-USD) | month-to-date spend incl. open reservations |
 
 ---

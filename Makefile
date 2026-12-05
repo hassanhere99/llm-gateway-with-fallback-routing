@@ -5,7 +5,7 @@ build:
 	go build -trimpath -o bin/fakeprovider ./cmd/fakeprovider
 
 # Runs the gateway against a local fakeprovider (start two with `make run-fake` and `make run-fake-b`).
-# Needs DATABASE_URL (see .env.example) with the schema applied via `make migrate`.
+# Needs DATABASE_URL and REDIS_URL (see .env.example) with the schema applied via `make migrate`.
 run:
 	sed -e 's#http://fakeprovider-a:8081#http://127.0.0.1:8081#' -e 's#http://fakeprovider-b:8081#http://127.0.0.1:8082#' deploy/config.compose.yaml > /tmp/gateway.local.yaml
 	GATEWAY_CONFIG=/tmp/gateway.local.yaml go run ./cmd/gateway serve

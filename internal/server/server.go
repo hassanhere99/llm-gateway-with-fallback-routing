@@ -13,7 +13,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
 
-// Check is a named readiness probe, e.g. "postgres". Redis joins in a later phase.
+// Check is a named readiness probe, e.g. "postgres" or "redis".
 type Check struct {
 	Name string
 	Fn   func(ctx context.Context) error
@@ -26,6 +26,9 @@ type Server struct {
 	Auth func(http.Handler) http.Handler
 	// Checks are run by /readyz.
 	Checks []Check
+	// Limiter enforces per-team RPM/TPM. cmd/gateway always sets it; nil (tests that are
+	// not about rate limiting) disables the check.
+	Limiter RateLimiter
 
 	cfg     *config.Config
 	router  *router.Router

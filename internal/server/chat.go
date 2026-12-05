@@ -38,30 +38,41 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Rate limiting needs the decoded body for the token estimate and the model check
+	// first, so malformed or unknown-model requests do not consume quota.
+	p, _ := auth.PrincipalFrom(r.Context())
+	if !s.admit(w, r, p, req) {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Server.RequestTimeout.Std())
 	defer cancel()
 
+	var used usage
+	defer s.afterRequest(r.Context(), p, req, &used)
+
 	if req.Stream {
-		s.serveStream(ctx, w, req)
+		s.serveStream(ctx, w, req, &used)
 		return
 	}
-	s.serveChat(ctx, w, req)
+	s.serveChat(ctx, w, req, &used)
 }
 
-func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest) {
+func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, used *usage) {
 	resp, meta, err := s.router.Chat(ctx, req.Model, req)
 	s.logAttempts(ctx, req.Model, meta)
 	if err != nil {
 		s.writeRouteError(ctx, w, meta, err)
 		return
 	}
+	used.observeResponse(resp)
 	setRouteHeaders(w.Header(), meta)
 	w.Header().Set("Content-Type", "application/json")
 	// The status line is already sent; an encode failure means the client went away.
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest) {
+func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, used *usage) {
 	// The router returns only once the first chunk is in hand, so no header has gone out
 	// yet and failing over to another target was still possible.
 	st, meta, err := s.router.ChatStream(ctx, req.Model, req)
@@ -84,6 +95,8 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 
 	chunk := st.First
 	for {
+		// Count before writing: a client that disconnects mid-write still consumed these.
+		used.observeChunk(chunk)
 		// We always ask upstream for usage; the client only sees it if it asked too.
 		if wantUsage || !chunk.IsUsageOnly() {
 			if err := writeEvent(w, rc, chunk); err != nil {

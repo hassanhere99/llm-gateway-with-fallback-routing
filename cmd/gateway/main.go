@@ -19,6 +19,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/ratelimit"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/server"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/store"
 )
@@ -96,9 +97,16 @@ func serve() error {
 		return p, err
 	}, log, nil)
 
+	limiter, err := ratelimit.New(ctx, os.Getenv("REDIS_URL"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = limiter.Close() }()
+
 	app := server.New(cfg, providers, log)
 	app.Auth = authn.Middleware
-	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}}
+	app.Limiter = limiter
+	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}, {Name: "redis", Fn: limiter.Ping}}
 	srv := app.HTTP()
 	errc := make(chan error, 1)
 	go func() {

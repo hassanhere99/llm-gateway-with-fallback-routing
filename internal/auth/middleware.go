@@ -25,6 +25,11 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	return p, ok
 }
 
+// WithPrincipal returns ctx carrying p, as the middleware does after authenticating.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
+}
+
 // Authenticator validates bearer keys against a Lookup through a TTL cache.
 type Authenticator struct {
 	lookup Lookup
@@ -68,7 +73,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 				"authentication is temporarily unavailable")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
 }
 

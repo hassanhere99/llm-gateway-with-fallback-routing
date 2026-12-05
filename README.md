@@ -47,7 +47,7 @@ make lint test                   # golangci-lint + go test -race ./...
 make run-fake                    # fake OpenAI-compatible upstream on :8081
 make run-fake-b                  # a second one on :8082 (the failover target)
 make migrate                     # needs DATABASE_URL; `serve` never migrates by itself
-make run                         # gateway on :8080 (needs DATABASE_URL) pointing at both (deploy/config.compose.yaml)
+make run                         # gateway on :8080 (needs DATABASE_URL and REDIS_URL) pointing at both (deploy/config.compose.yaml)
 make smoke                       # failover + breaker checks; against `make up` or the local setup
                                  # (locally: FAKE_A=http://localhost:8081 GATEWAY_CLI="go run ./cmd/gateway" make smoke)
 ```

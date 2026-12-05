@@ -7,11 +7,14 @@ services:
       GATEWAY_CONFIG: /etc/gateway/config.yaml
       LOG_LEVEL: info
       DATABASE_URL: &database_url postgres://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432/gateway?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./deploy/config.compose.yaml:/etc/gateway/config.yaml:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       fakeprovider-a:
         condition: service_healthy
       fakeprovider-b:
@@ -38,6 +41,21 @@ services:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # No persistence on purpose: rate-limit buckets are ephemeral by design. A restart means
+  # every team starts with full buckets, which is harmless and avoids disk writes on the
+  # hot path.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       timeout: 3s
       retries: 20
