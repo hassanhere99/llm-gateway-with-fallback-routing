@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
@@ -29,11 +30,17 @@ type Server struct {
 	// Limiter enforces per-team RPM/TPM. cmd/gateway always sets it; nil (tests that are
 	// not about rate limiting) disables the check.
 	Limiter RateLimiter
+	// Budget reserves and settles monthly spend; nil disables budget enforcement (tests).
+	Budget Budgeter
+	// Ledger receives one usage event per request that reached the router; nil drops them.
+	Ledger UsageRecorder
 
 	cfg     *config.Config
 	router  *router.Router
 	log     *slog.Logger
 	started time.Time
+
+	usageEstimated atomic.Int64
 }
 
 // New returns a Server. providers is keyed by the provider names used in cfg.

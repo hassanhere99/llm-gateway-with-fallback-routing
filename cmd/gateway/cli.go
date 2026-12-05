@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/budget"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/store"
 )
 
@@ -214,6 +215,41 @@ func runKeys(args []string) error {
 		})
 	}
 	return fmt.Errorf("unknown keys command %q (want create, list or revoke)", args[0])
+}
+
+func runUsage(args []string) error {
+	fs := newFlags("usage")
+	team := fs.String("team", "", "team name (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *team == "" {
+		return errors.New("--team is required")
+	}
+	return withStore(func(ctx context.Context, st *store.Store) error {
+		t, err := st.GetTeamByName(ctx, *team)
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("team %q not found", *team)
+		}
+		if err != nil {
+			return err
+		}
+		from := time.Now().UTC()
+		from = time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC)
+		u, err := st.Usage(ctx, t.ID, from, from.AddDate(0, 1, 0))
+		if err != nil {
+			return err
+		}
+		// Events still in a running gateway's buffer (about a second) are not counted yet.
+		fmt.Printf("team:              %s\n", t.Name)
+		fmt.Printf("month:             %s (UTC)\n", from.Format("2006-01"))
+		fmt.Printf("budget_usd:        %s\n", t.MonthlyBudgetUSD)
+		fmt.Printf("spend_usd:         %s\n", budget.FormatUSD(u.CostMicro))
+		fmt.Printf("requests:          %d\n", u.Requests)
+		fmt.Printf("prompt_tokens:     %d\n", u.PromptTokens)
+		fmt.Printf("completion_tokens: %d\n", u.CompletionTokens)
+		return nil
+	})
 }
 
 func newTable(w io.Writer) *tabwriter.Writer {

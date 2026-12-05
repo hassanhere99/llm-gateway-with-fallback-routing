@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
@@ -45,12 +46,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Server.RequestTimeout.Std())
-	defer cancel()
-
-	var used usage
+	used := usage{start: time.Now(), alias: req.Model, status: http.StatusOK}
+	if !s.reserve(w, r, p, req, targets, &used) {
+		return
+	}
+	// From here on the request is accounted for: afterRequest settles the reservation,
+	// debits TPM and records the usage event however the request ends.
 	defer s.afterRequest(r.Context(), p, req, &used)
 
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Server.RequestTimeout.Std())
+	defer cancel()
 	if req.Stream {
 		s.serveStream(ctx, w, req, &used)
 		return
@@ -61,8 +66,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, used *usage) {
 	resp, meta, err := s.router.Chat(ctx, req.Model, req)
 	s.logAttempts(ctx, req.Model, meta)
+	used.meta = meta
 	if err != nil {
-		s.writeRouteError(ctx, w, meta, err)
+		used.status = s.writeRouteError(ctx, w, meta, err)
 		return
 	}
 	used.observeResponse(resp)
@@ -77,8 +83,9 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 	// yet and failing over to another target was still possible.
 	st, meta, err := s.router.ChatStream(ctx, req.Model, req)
 	s.logAttempts(ctx, req.Model, meta)
+	used.meta = meta
 	if err != nil {
-		s.writeRouteError(ctx, w, meta, err)
+		used.status = s.writeRouteError(ctx, w, meta, err)
 		return
 	}
 	defer func() { _ = st.Close() }()
@@ -187,7 +194,7 @@ func writeRequestError(w http.ResponseWriter, err error) {
 // writeRouteError maps a router failure to what the client sees. Only the message
 // extracted from a 4xx is passed through; anything else is replaced with a generic one so
 // upstream internals never leak.
-func (s *Server) writeRouteError(ctx context.Context, w http.ResponseWriter, meta router.Meta, err error) {
+func (s *Server) writeRouteError(ctx context.Context, w http.ResponseWriter, meta router.Meta, err error) int {
 	var f *router.Failure
 	if !errors.As(err, &f) {
 		f = &router.Failure{Kind: router.KindUpstream, Err: err}
@@ -195,7 +202,7 @@ func (s *Server) writeRouteError(ctx context.Context, w http.ResponseWriter, met
 	setRouteHeaders(w.Header(), meta)
 	if f.Kind == router.KindCanceled {
 		w.WriteHeader(statusClientClosedRequest)
-		return
+		return statusClientClosedRequest
 	}
 	var pe *provider.Error
 	if errors.As(f.Err, &pe) {
@@ -204,16 +211,18 @@ func (s *Server) writeRouteError(ctx context.Context, w http.ResponseWriter, met
 			"timeout", pe.Timeout, "request_id", RequestIDFrom(ctx), "error", pe.Error())
 	}
 
+	status := http.StatusBadGateway
+	typ, code, msg := "upstream_error", "upstream_failure", "upstream provider error"
 	switch {
 	case f.Kind == router.KindUnavailable:
-		api.WriteError(w, http.StatusServiceUnavailable, "upstream_error", "all_providers_unavailable", "all upstream providers are temporarily unavailable")
+		status, code, msg = http.StatusServiceUnavailable, "all_providers_unavailable", "all upstream providers are temporarily unavailable"
 	case f.Kind == router.KindTimeout:
-		api.WriteError(w, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "upstream provider timed out")
+		status, code, msg = http.StatusGatewayTimeout, "upstream_timeout", "upstream provider timed out"
 	case f.Kind == router.KindRejected && pe != nil && passthroughStatus(pe.StatusCode):
-		api.WriteError(w, pe.StatusCode, typeInvalidRequest, "upstream_rejected", pe.Message)
-	default:
-		api.WriteError(w, http.StatusBadGateway, "upstream_error", "upstream_failure", "upstream provider error")
+		status, typ, code, msg = pe.StatusCode, typeInvalidRequest, "upstream_rejected", pe.Message
 	}
+	api.WriteError(w, status, typ, code, msg)
+	return status
 }
 
 func passthroughStatus(code int) bool {
