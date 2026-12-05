@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/redisx"
 )
 
 func TestConcurrentAllowIsAtomic(t *testing.T) {
@@ -18,11 +20,12 @@ func TestConcurrentAllowIsAtomic(t *testing.T) {
 		t.Skip("REDIS_URL not set")
 	}
 	ctx := context.Background()
-	l, err := New(ctx, url)
+	rdb, err := redisx.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
+	l := New(rdb)
 
 	// A random team ID is this test's key prefix, so reruns and parallel tests never share state.
 	var b [8]byte

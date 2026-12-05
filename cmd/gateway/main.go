@@ -21,6 +21,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/ratelimit"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/redisx"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/server"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/store"
 )
@@ -100,17 +101,14 @@ func serve() error {
 		return p, err
 	}, log, nil)
 
-	limiter, err := ratelimit.New(ctx, os.Getenv("REDIS_URL"))
+	// One pool for the limiter, the budget counters and the readiness check.
+	rdb, err := redisx.Open(ctx, os.Getenv("REDIS_URL"))
 	if err != nil {
 		return err
 	}
-	defer func() { _ = limiter.Close() }()
-
-	spend, err := budget.New(ctx, os.Getenv("REDIS_URL"), st, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = spend.Close() }()
+	defer func() { _ = rdb.Close() }()
+	limiter := ratelimit.New(rdb)
+	spend := budget.New(rdb, st, nil)
 
 	// Closed explicitly after the HTTP server drains (so in-flight requests' events are
 	// queued first); the defer covers early error returns and is a no-op after that.
@@ -122,7 +120,7 @@ func serve() error {
 	app.Limiter = limiter
 	app.Budget = spend
 	app.Ledger = ledger
-	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}, {Name: "redis", Fn: limiter.Ping}}
+	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}, {Name: "redis", Fn: func(ctx context.Context) error { return redisx.Ping(ctx, rdb) }}}
 	srv := app.HTTP()
 	errc := make(chan error, 1)
 	go func() {

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/redisx"
+
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
@@ -116,18 +118,12 @@ func testBudget(t *testing.T, st *Store, now time.Time) (*budget.Budget, *redis.
 	if url == "" {
 		t.Skip("REDIS_URL not set")
 	}
-	b, err := budget.New(context.Background(), url, st, func() time.Time { return now })
+	rdb, err := redisx.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.Close() })
-	opt, err := redis.ParseURL(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rdb := redis.NewClient(opt)
 	t.Cleanup(func() { _ = rdb.Close() })
-	return b, rdb
+	return budget.New(rdb, st, func() time.Time { return now }), rdb
 }
 
 func TestReserveSeedsFromUsageEvents(t *testing.T) {

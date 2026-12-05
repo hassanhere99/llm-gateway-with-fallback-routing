@@ -54,41 +54,14 @@ type Budget struct {
 	now    func() time.Time
 }
 
-// New connects to the Redis at url and pings it. now is injectable for tests; nil means
-// time.Now.
-func New(ctx context.Context, url string, summer Summer, now func() time.Time) (*Budget, error) {
-	if url == "" {
-		return nil, errors.New("REDIS_URL is not set (e.g. redis://localhost:6379/0)")
-	}
-	opt, err := redis.ParseURL(url)
-	if err != nil {
-		return nil, fmt.Errorf("parsing REDIS_URL: %w", err)
-	}
-	// Same reasoning as the rate limiter: fail fast on the hot path, and never retry an
-	// INCRBY that may already have been applied.
-	opt.DialTimeout = 2 * time.Second
-	opt.ReadTimeout = 500 * time.Millisecond
-	opt.WriteTimeout = 500 * time.Millisecond
-	opt.MaxRetries = -1
-	b := newBudget(redis.NewClient(opt), summer, now)
-	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := b.rdb.Ping(pctx).Err(); err != nil {
-		_ = b.rdb.Close()
-		return nil, fmt.Errorf("connecting to redis: %w", err)
-	}
-	return b, nil
-}
-
-func newBudget(rdb *redis.Client, summer Summer, now func() time.Time) *Budget {
+// New returns a Budget on a shared client; the caller owns and closes the client. now is
+// injectable for tests; nil means time.Now.
+func New(rdb *redis.Client, summer Summer, now func() time.Time) *Budget {
 	if now == nil {
 		now = time.Now
 	}
 	return &Budget{rdb: rdb, summer: summer, now: now}
 }
-
-// Close releases the connection pool.
-func (b *Budget) Close() error { return b.rdb.Close() }
 
 // monthStart is the first instant of t's calendar month in UTC.
 func monthStart(t time.Time) time.Time {

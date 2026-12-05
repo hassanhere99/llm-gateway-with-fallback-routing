@@ -4,7 +4,6 @@ package ratelimit
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"time"
 
@@ -71,41 +70,8 @@ type Limiter struct {
 	rdb *redis.Client
 }
 
-// New connects to the Redis at url and pings it; it fails fast if unset or unreachable.
-func New(ctx context.Context, url string) (*Limiter, error) {
-	if url == "" {
-		return nil, errors.New("REDIS_URL is not set (e.g. redis://localhost:6379/0)")
-	}
-	opt, err := redis.ParseURL(url)
-	if err != nil {
-		return nil, fmt.Errorf("parsing REDIS_URL: %w", err)
-	}
-	// The limiter is on the request hot path: fail quickly rather than stall requests.
-	opt.DialTimeout = 2 * time.Second
-	opt.ReadTimeout = 500 * time.Millisecond
-	opt.WriteTimeout = 500 * time.Millisecond
-	// A timed-out EVALSHA may still have run; retrying it could consume twice.
-	opt.MaxRetries = -1
-	l := &Limiter{rdb: redis.NewClient(opt)}
-	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := l.Ping(pctx); err != nil {
-		_ = l.rdb.Close()
-		return nil, fmt.Errorf("connecting to redis: %w", err)
-	}
-	return l, nil
-}
-
-// Ping checks that Redis answers.
-func (l *Limiter) Ping(ctx context.Context) error {
-	if err := l.rdb.Ping(ctx).Err(); err != nil {
-		return fmt.Errorf("redis ping: %w", err)
-	}
-	return nil
-}
-
-// Close releases the connection pool.
-func (l *Limiter) Close() error { return l.rdb.Close() }
+// New returns a Limiter on a shared client; the caller owns and closes the client.
+func New(rdb *redis.Client) *Limiter { return &Limiter{rdb: rdb} }
 
 // The {team} hash tag keeps both keys in one slot should Redis ever be clustered.
 func rpmKey(teamID string) string { return "rl:{" + teamID + "}:rpm" }
