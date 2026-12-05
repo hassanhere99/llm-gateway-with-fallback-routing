@@ -16,6 +16,27 @@ make logs                        # JSON access logs
 make down
 ```
 
+## Ollama (local models)
+
+Ollama speaks the OpenAI API, so it uses the `openai` adapter; there is no Ollama-specific
+code. The compose service is opt-in and the default stack does not depend on it:
+
+```
+docker compose --profile ollama up -d ollama
+docker compose exec ollama ollama pull llama3.2
+```
+
+Then point a provider and an alias at it in the gateway config (inside compose the host
+is `ollama`; no API key is needed):
+
+```yaml
+providers:
+  ollama: { type: openai, base_url: "http://ollama:11434/v1" }
+models:
+  local:
+    - { provider: ollama, model: llama3.2 }
+```
+
 ## Development
 
 ```

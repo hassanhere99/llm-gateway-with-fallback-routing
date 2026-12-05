@@ -10,8 +10,8 @@ server:
 
 providers:
   openai:    { type: openai,    base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
-  anthropic: { type: anthropic, base_url: "https://api.anthropic.com", api_key_env: ANTHROPIC_API_KEY }  # adapter lands in phase 2
-  ollama:    { type: openai,    base_url: "http://ollama:11434/v1" }  # no key needed
+  anthropic: { type: anthropic, base_url: "https://api.anthropic.com", api_key_env: ANTHROPIC_API_KEY }
+  ollama:    { type: openai,    base_url: "http://ollama:11434/v1" }  # OpenAI-compatible, no key needed; see README "Ollama"
 
 models:                    # alias -> ordered targets (only the first is used until failover lands)
   smart:
