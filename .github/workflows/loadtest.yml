@@ -1,0 +1,43 @@
+name: loadtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      rate:
+        description: Load test target in requests per second
+        default: "200"
+      duration:
+        description: How long to hold the rate (k6 duration)
+        default: 60s
+  pull_request:
+    paths:
+      - loadtest/**
+      - scripts/loadtest.sh
+      - .github/workflows/loadtest.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loadtest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loadtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # scripts/loadtest.sh starts the compose stack, runs k6 load then chaos, prints the
+      # results and appends them to $GITHUB_STEP_SUMMARY.
+      - name: Load and chaos tests
+        run: scripts/loadtest.sh
+        env:
+          RATE: ${{ inputs.rate || '200' }}
+          DURATION: ${{ inputs.duration || '60s' }}
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=200 gateway fakeprovider-a fakeprovider-b
+      - name: Tear down
+        if: always()
+        run: docker compose --profile loadtest down -v
