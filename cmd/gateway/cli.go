@@ -84,8 +84,8 @@ func runTeams(args []string) error {
 		fs := newFlags("teams create")
 		name := fs.String("name", "", "team name (required)")
 		budget := fs.String("budget-usd", "", "monthly budget in USD, e.g. 50 or 12.50 (required; 0 blocks the team)")
-		rpm := fs.Int("rpm", 60, "requests per minute limit")
-		tpm := fs.Int("tpm", 100000, "tokens per minute limit")
+		rpm := fs.Int("rpm", 60, "requests per minute limit (0 blocks the team)")
+		tpm := fs.Int("tpm", 100000, "tokens per minute limit (0 blocks the team)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
