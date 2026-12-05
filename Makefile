@@ -1,10 +1,16 @@
-.PHONY: build run test test-integration lint fmt up down logs
+.PHONY: build run run-fake test test-integration lint fmt up down logs
 
 build:
 	go build -trimpath -o bin/gateway ./cmd/gateway
+	go build -trimpath -o bin/fakeprovider ./cmd/fakeprovider
 
+# Runs the gateway against a local fakeprovider (start it with `make run-fake`).
 run:
-	GATEWAY_CONFIG=config.example.yaml go run ./cmd/gateway serve
+	sed 's#http://fakeprovider:#http://127.0.0.1:#' deploy/config.compose.yaml > /tmp/gateway.local.yaml
+	GATEWAY_CONFIG=/tmp/gateway.local.yaml go run ./cmd/gateway serve
+
+run-fake:
+	go run ./cmd/fakeprovider
 
 test:
 	go test -race ./...

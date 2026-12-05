@@ -50,7 +50,30 @@ jobs:
           echo "gateway did not become healthy within 60s" >&2
           exit 1
       - name: Smoke test
-        run: curl -fsS localhost:8080/healthz
+        run: |
+          set -euo pipefail
+          curl -fsS localhost:8080/healthz
+
+          echo "non-stream"
+          curl -fsS localhost:8080/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"default","messages":[{"role":"user","content":"hello gateway"}]}' \
+            | tee /dev/stderr | jq -e '.choices[0].message.content | length > 0'
+
+          echo "stream"
+          curl -fsS -N localhost:8080/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"default","stream":true,"messages":[{"role":"user","content":"hello gateway"}]}' \
+            | tee /tmp/stream.txt
+          grep -q '^data: \[DONE\]' /tmp/stream.txt
+
+          echo "broken alias must be 502"
+          code=$(curl -sS -o /tmp/broken.json -w '%{http_code}' localhost:8080/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"broken","messages":[{"role":"user","content":"hi"}]}')
+          cat /tmp/broken.json
+          test "$code" = 502
+          jq -e '.error.type == "upstream_error"' /tmp/broken.json
       - name: Logs on failure
         if: failure()
         run: docker compose logs
