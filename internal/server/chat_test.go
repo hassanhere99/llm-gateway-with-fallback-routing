@@ -388,3 +388,115 @@ func TestModels(t *testing.T) {
 		}
 	}
 }
+
+// seqProvider answers per call from scripted results, so a test can give each target its
+// own behaviour through one provider name.
+type seqProvider struct {
+	errs  []error // consumed one per call; nil means success
+	calls int
+	items []streamItem
+}
+
+func (p *seqProvider) next() error {
+	i := p.calls
+	p.calls++
+	if i < len(p.errs) {
+		return p.errs[i]
+	}
+	return nil
+}
+
+func (p *seqProvider) Chat(context.Context, string, *api.ChatRequest) (*api.ChatResponse, error) {
+	if err := p.next(); err != nil {
+		return nil, err
+	}
+	return &api.ChatResponse{ID: "x", Object: "chat.completion"}, nil
+}
+
+func (p *seqProvider) ChatStream(context.Context, string, *api.ChatRequest) (provider.Stream, error) {
+	if err := p.next(); err != nil {
+		return nil, err
+	}
+	return &stubStream{items: append([]streamItem(nil), p.items...)}, nil
+}
+
+func TestFailoverHeaders(t *testing.T) {
+	e503 := &provider.Error{Provider: "stub", StatusCode: 503}
+	streamOK := []streamItem{{chunk: textChunk("a")}, {err: io.EOF}}
+	tests := []struct {
+		name         string
+		stream       bool
+		errs         []error
+		wantStatus   int
+		wantProvider string
+		wantAttempts string
+		wantCode     string
+	}{
+		{"first answers", false, nil, 200, "stub/real-model", "1", ""},
+		{"second answers", false, []error{e503}, 200, "stub/second", "2", ""},
+		{"stream second answers", true, []error{e503}, 200, "stub/second", "2", ""},
+		{"stream first answers", true, nil, 200, "stub/real-model", "1", ""},
+		{"all fail", false, []error{e503, e503}, 502, "", "2", "upstream_failure"},
+		{"client error stops", false, []error{&provider.Error{Provider: "stub", StatusCode: 400, Message: "bad"}}, 400, "", "1", "upstream_rejected"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &seqProvider{errs: tt.errs, items: streamOK}
+			rr := post(testServer(p), `{"model":"smart","stream":`+map[bool]string{true: "true", false: "false"}[tt.stream]+`,"messages":[{"role":"user","content":"hi"}]}`)
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+			}
+			if got := rr.Header().Get("X-Gateway-Provider"); got != tt.wantProvider {
+				t.Fatalf("X-Gateway-Provider = %q, want %q", got, tt.wantProvider)
+			}
+			if got := rr.Header().Get("X-Gateway-Attempts"); got != tt.wantAttempts {
+				t.Fatalf("X-Gateway-Attempts = %q, want %q", got, tt.wantAttempts)
+			}
+			if tt.wantCode != "" {
+				if e := errBody(t, rr); e.Code != tt.wantCode {
+					t.Fatalf("error = %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestAllProvidersUnavailable(t *testing.T) {
+	e500 := &provider.Error{Provider: "stub", StatusCode: 500}
+	p := &seqProvider{errs: []error{e500, e500, e500, e500}}
+	h := testServer(p, func(c *config.Config) {
+		c.Breaker = config.Breaker{FailureThreshold: 2, Cooldown: config.Duration(time.Hour)}
+		c.Models["smart"] = []config.Target{{Provider: "stub", Model: "a"}}
+	})
+	body := `{"model":"smart","messages":[{"role":"user","content":"hi"}]}`
+	for range 2 {
+		if rr := post(h, body); rr.Code != 502 {
+			t.Fatalf("status = %d", rr.Code)
+		}
+	}
+	rr := post(h, body)
+	if rr.Code != 503 || errBody(t, rr).Code != "all_providers_unavailable" {
+		t.Fatalf("status = %d body %s", rr.Code, rr.Body.String())
+	}
+	if rr.Header().Get("X-Gateway-Attempts") != "" || p.calls != 2 {
+		t.Fatalf("attempts header %q, upstream calls %d", rr.Header().Get("X-Gateway-Attempts"), p.calls)
+	}
+}
+
+func TestSummaryLog(t *testing.T) {
+	var buf bytes.Buffer
+	p := &seqProvider{errs: []error{&provider.Error{Provider: "stub", StatusCode: 401}}}
+	cfg := &config.Config{
+		Server:    config.Server{MaxBodyBytes: 1 << 10, RequestTimeout: config.Duration(5 * time.Second)},
+		Providers: map[string]config.Provider{"stub": {Type: "openai", BaseURL: "http://x"}},
+		Models:    map[string][]config.Target{"smart": {{Provider: "stub", Model: "a"}, {Provider: "stub", Model: "b"}}},
+	}
+	h := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&buf)).Handler()
+	post(h, `{"model":"smart","messages":[{"role":"user","content":"hi"}]}`)
+	out := buf.String()
+	for _, want := range []string{`"attempts":"stub/a:401,stub/b:ok"`, `"provider":"stub/b"`, `"alias":"smart"`, `"level":"ERROR"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log missing %s:\n%s", want, out)
+		}
+	}
+}

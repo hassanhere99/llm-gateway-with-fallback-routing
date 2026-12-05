@@ -8,19 +8,20 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
 
 // Server holds the dependencies of the HTTP handlers.
 type Server struct {
-	cfg       *config.Config
-	providers map[string]provider.Provider
-	log       *slog.Logger
-	started   time.Time
+	cfg     *config.Config
+	router  *router.Router
+	log     *slog.Logger
+	started time.Time
 }
 
 // New returns a Server. providers is keyed by the provider names used in cfg.
 func New(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger) *Server {
-	return &Server{cfg: cfg, providers: providers, log: log, started: time.Now()}
+	return &Server{cfg: cfg, router: router.New(cfg, providers, log), log: log, started: time.Now()}
 }
 
 // HTTP returns the http.Server for the public API port.
