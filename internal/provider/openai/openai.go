@@ -2,7 +2,6 @@
 package openai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,13 +15,11 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/sse"
 )
 
 const (
-	errorBodyLimit = 1024
-	// A single SSE line larger than this is treated as a broken upstream rather than
-	// buffered without bound.
-	maxLineBytes     = 4 << 20
+	errorBodyLimit   = 1024
 	maxResponseBytes = 32 << 20
 )
 
@@ -154,47 +151,28 @@ func (c *Client) ChatStream(ctx context.Context, model string, req *api.ChatRequ
 	if err != nil {
 		return nil, err
 	}
-	return &stream{c: c, ctx: ctx, body: resp.Body, r: bufio.NewReaderSize(resp.Body, 64<<10)}, nil
+	return &stream{c: c, ctx: ctx, body: resp.Body, r: sse.NewReader(resp.Body)}, nil
 }
 
 type stream struct {
 	c    *Client
 	ctx  context.Context
 	body io.ReadCloser
-	r    *bufio.Reader
+	r    *sse.Reader
 	done bool
 }
 
 // Close implements provider.Stream.
 func (s *stream) Close() error { return s.body.Close() }
 
-// readLine returns the next line without its terminator, joining buffer-sized fragments
-// so arbitrarily long lines work, up to maxLineBytes.
-func (s *stream) readLine() (string, error) {
-	var buf []byte
-	for {
-		frag, isPrefix, err := s.r.ReadLine()
-		if err != nil {
-			return "", err
-		}
-		buf = append(buf, frag...)
-		if len(buf) > maxLineBytes {
-			return "", errors.New("SSE line too long")
-		}
-		if !isPrefix {
-			return string(buf), nil
-		}
-	}
-}
-
-// Recv implements provider.Stream. Each `data:` line is one event; OpenAI never splits
-// an event over several data lines, so multi-line events are not reassembled.
+// Recv implements provider.Stream. Each SSE event carries one JSON chunk, or the
+// [DONE] sentinel.
 func (s *stream) Recv() (*api.ChatChunk, error) {
 	if s.done {
 		return nil, io.EOF
 	}
 	for {
-		line, err := s.readLine()
+		ev, err := s.r.Next()
 		if err != nil {
 			s.done = true
 			if errors.Is(err, io.EOF) {
@@ -205,11 +183,7 @@ func (s *stream) Recv() (*api.ChatChunk, error) {
 			pe.Message = "stream interrupted"
 			return nil, pe
 		}
-		payload, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue // blank separator, ": comment", or an event:/id:/retry: field
-		}
-		payload = strings.TrimPrefix(payload, " ")
+		payload := ev.Data
 		if strings.TrimSpace(payload) == "[DONE]" {
 			s.done = true
 			return nil, io.EOF
