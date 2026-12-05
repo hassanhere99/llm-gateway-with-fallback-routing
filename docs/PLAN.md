@@ -60,7 +60,7 @@ client (OpenAI SDK)
 ### Repo layout
 
 ```
-cmd/gateway/          main: subcommands serve | migrate | teams | keys
+cmd/gateway/          main: subcommands serve | migrate | teams | keys | usage
 cmd/fakeprovider/     fake OpenAI-compatible upstream for tests, demos, chaos
 internal/config/      YAML + env loading and validation
 internal/api/         OpenAI wire types + error responses
@@ -123,7 +123,8 @@ Errors always use the OpenAI shape so SDKs surface them properly:
 | Bad JSON / validation | 400 | `invalid_request_error` |
 | Body too large | 413 | `invalid_request_error` |
 | RPM/TPM exceeded | 429 + `Retry-After` | `rate_limit_error` |
-| Monthly budget exhausted | 402 | `insufficient_quota` |
+| Monthly budget exhausted (or budget 0) | 402, code `budget_exceeded` | `insufficient_quota` |
+| Budget cannot be checked (Redis, or Postgres while seeding) | 503, code `budget_unavailable` | `server_error` |
 | Every target failed | 502 (504 if all timed out) | `upstream_error` |
 | Every target's circuit breaker is open | 503, code `all_providers_unavailable` | `upstream_error` |
 
@@ -163,6 +164,8 @@ models:              # alias -> ordered targets
     - { provider: ollama, model: llama3.2 }
 
 pricing:             # USD per 1M tokens, key = provider/model. EXAMPLE VALUES — verify.
+                     # Parsed from the decimal text (max 6 fractional digits) into integer
+                     # micro-USD per 1M tokens at load; every target in `models` needs an entry.
   anthropic/claude-sonnet-4-5: { input: 3.00, output: 15.00 }
   openai/gpt-4.1:              { input: 2.00, output: 8.00 }
   openai/gpt-4.1-mini:         { input: 0.40, output: 1.60 }
@@ -269,33 +272,52 @@ lets exactly one probe through; success closes, failure re-opens.
 ### 6.2 Rate limits (per team)
 
 Two token buckets in one Lua script call (atomic): RPM (cost 1) and TPM (cost =
-estimated prompt tokens, `ceil(len(all message text)/4)`). Bucket refill is continuous
-(`rate = limit/60s`). On rejection return 429 with `Retry-After` = seconds until enough
-tokens. After the response, debit completion tokens from TPM without checking (bucket
+estimated prompt tokens, `ceil(message text bytes / 4) + 4 per message`). Bucket refill is
+continuous (`rate = limit/60s`). On rejection return 429 with `Retry-After` = seconds until
+enough tokens; the `code` says why: `rpm_exceeded`, `tpm_exceeded`,
+`request_too_large_for_tpm` (the prompt alone exceeds the whole TPM limit; no
+`Retry-After`, retrying cannot help) or `rate_limit_blocked` (a limit of 0). After the response, debit completion tokens from TPM without checking (bucket
 may go negative, which throttles the next requests — this is intended).
 
 ### 6.3 Budget (per team, calendar month UTC)
 
-1. **Reserve** (Lua, atomic): `estimate = price(prompt_est) + price(max_tokens or 4096)`.
-   If `spend + estimate > budget` → 402. Else `INCRBY spend estimate`.
-2. **Settle** after the response: `INCRBY spend (actual - estimate)` using the usage
-   the provider reported. On a failed request release the full reservation.
-3. **Cold start / Redis flush:** if the `spend` key is missing, seed it with
-   `SET NX` from `SUM(cost_usd)` in Postgres for the month.
+All money is integer micro-USD. `cost = ceil(prompt * in / 1e6) + ceil(completion * out / 1e6)`
+with prices in micro-USD per 1M tokens.
+
+1. **Reserve** (Lua, atomic): `estimate = cost(prompt_est, max_completion_tokens | max_tokens | 4096)`,
+   priced at the **most expensive target of the alias** (failover decides the answering
+   target later, so reserving the maximum cannot let a team overshoot). If
+   `spend + estimate > budget` → 402 `budget_exceeded` (the message shows the team's own
+   remaining budget). Else `INCRBY spend estimate`. A budget of 0 is blocked without
+   calling Redis. The reserve runs after the rate limiter, so a request refused here has
+   already used its RPM/TPM slot.
+2. **Settle** after the response (in `afterRequest`, together with the TPM debit and the
+   usage event): `INCRBY spend (actual - estimate)` using the usage the provider reported
+   and the **answering** target's price, applied to the month the reservation was made in.
+   If no provider answered, release the full reservation.
+3. **Cold start / Redis flush:** if the `spend` key is missing, the reserve script says so
+   and Go seeds it with `SET NX` (35-day TTL) from `SUM(cost_usd)` in Postgres for the
+   UTC month, then retries once. Events still buffered in the ledger are not in that sum,
+   so a flush undercounts by at most about one flush interval of spend. Settlement never
+   recreates a missing key. Redis or Postgres failing during this → 503 `budget_unavailable`.
 4. **Ledger:** usage events go to a buffered channel; a goroutine batch-inserts
    (`CopyFrom`) every `flush_interval` or `batch_size`. If the buffer is full, drop the
-   event, increment `gateway_ledger_dropped_total` and log — never block a request on
-   Postgres. Flush on shutdown.
+   event, increment `gateway_ledger_dropped_total` and log (at most once per 10s) — never
+   block a request on Postgres. A failed batch is retried once after a short backoff, then
+   dropped and counted. An event is recorded for every request that reached the router,
+   including failures (no provider, 0 tokens, 0 cost). On shutdown the ledger is flushed
+   after the HTTP server has drained.
 
 Streaming usage: OpenAI/Ollama are sent `stream_options: {include_usage: true}`;
 Anthropic reports usage in `message_start` / `message_delta`. If a stream ends without
-usage, fall back to the estimate and increment `gateway_usage_estimated_total`.
+usage, fall back to the estimate (prompt estimate plus streamed text bytes / 4) and increment
+`gateway_usage_estimated_total`.
 
 ### 6.4 Failure modes (decided, not accidental)
 
 | Dependency down | Behaviour |
 |---|---|
-| Redis | **Fail closed**: 503 for proxied requests. A gateway that silently drops limits and budgets is worse than a short outage. `/readyz` goes red. |
+| Redis | **Fail closed**: 503 for proxied requests (`rate_limiter_unavailable` / `budget_unavailable`). A gateway that silently drops limits and budgets is worse than a short outage. `/readyz` goes red. |
 | Postgres | Auth cache keeps serving known keys until TTL; unknown keys get 503. Ledger buffers, then drops with a metric. |
 | One provider | Breaker opens, traffic goes to the next target. |
 | All providers | 502/504 with the OpenAI error shape. |
