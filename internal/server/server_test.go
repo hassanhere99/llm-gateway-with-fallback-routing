@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 )
 
 func testLogger(buf *bytes.Buffer) *slog.Logger {
@@ -16,7 +18,7 @@ func testLogger(buf *bytes.Buffer) *slog.Logger {
 
 func TestHealthz(t *testing.T) {
 	rr := httptest.NewRecorder()
-	Handler(testLogger(&bytes.Buffer{})).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	New(&config.Config{}, nil, testLogger(&bytes.Buffer{})).Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
@@ -115,7 +117,7 @@ func TestStatusRecorder(t *testing.T) {
 
 func TestAccessLogFields(t *testing.T) {
 	var buf bytes.Buffer
-	h := Handler(testLogger(&buf))
+	h := New(&config.Config{}, nil, testLogger(&buf)).Handler()
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var line map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
