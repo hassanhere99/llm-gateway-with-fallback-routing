@@ -14,6 +14,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 )
 
@@ -34,7 +35,7 @@ func authedServer(t *testing.T, buf *bytes.Buffer, checks ...Check) (h http.Hand
 	p := &stubProvider{chat: func(context.Context, string, *api.ChatRequest) (*api.ChatResponse, error) {
 		return &api.ChatResponse{ID: "x", Object: "chat.completion"}, nil
 	}}
-	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(buf))
+	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(buf), metrics.New())
 	s.Auth = authn.Middleware
 	s.Checks = checks
 	return s.Handler(), key

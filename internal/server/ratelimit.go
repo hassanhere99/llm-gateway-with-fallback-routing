@@ -57,6 +57,13 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, p auth.Principal,
 		return true
 	}
 
+	kind := "rpm"
+	if res.Reason == ratelimit.ReasonTPM || res.Reason == ratelimit.ReasonTooLarge ||
+		(res.Reason == ratelimit.ReasonBlocked && res.RPMLimit > 0) {
+		kind = "tpm"
+	}
+	s.metrics.RateLimited.WithLabelValues(p.TeamName, kind).Inc()
+
 	var code, msg string
 	switch res.Reason {
 	case ratelimit.ReasonRPM:

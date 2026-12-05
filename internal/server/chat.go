@@ -90,6 +90,7 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 	}
 	defer func() { _ = st.Close() }()
 	t := meta.Answered
+	s.metrics.TTFT.WithLabelValues(req.Model, t.Provider).Observe(time.Since(used.start).Seconds())
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

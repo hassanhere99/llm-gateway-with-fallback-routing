@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 )
 
@@ -152,14 +154,15 @@ type Router struct {
 	models    map[string][]config.Target
 	providers map[string]provider.Provider
 	breakers  map[string]*Breaker
+	metrics   *metrics.Metrics
 }
 
 // New builds a Router and one breaker per provider.
-func New(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger) *Router {
-	return newWithClock(cfg, providers, log, time.Now)
+func New(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger, m *metrics.Metrics) *Router {
+	return newWithClock(cfg, providers, log, m, time.Now)
 }
 
-func newWithClock(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger, now func() time.Time) *Router {
+func newWithClock(cfg *config.Config, providers map[string]provider.Provider, log *slog.Logger, m *metrics.Metrics, now func() time.Time) *Router {
 	threshold, cooldown := cfg.Breaker.FailureThreshold, cfg.Breaker.Cooldown.Std()
 	if threshold < 1 {
 		threshold = 5
@@ -167,7 +170,7 @@ func newWithClock(cfg *config.Config, providers map[string]provider.Provider, lo
 	if cooldown <= 0 {
 		cooldown = 30 * time.Second
 	}
-	r := &Router{models: cfg.Models, providers: providers, breakers: make(map[string]*Breaker, len(providers))}
+	r := &Router{models: cfg.Models, providers: providers, breakers: make(map[string]*Breaker, len(providers)), metrics: m}
 	for name := range providers {
 		r.breakers[name] = NewBreaker(name, threshold, cooldown, now, log)
 	}
@@ -276,7 +279,7 @@ func (r *Router) run(ctx context.Context, alias string, settleOnAnswer bool, cal
 	}
 	var timeouts int
 	var last error
-	for _, t := range targets {
+	for i, t := range targets {
 		if err := ctx.Err(); err != nil {
 			return meta, ctxFailure(err, last)
 		}
@@ -327,6 +330,9 @@ func (r *Router) run(ctx context.Context, alias string, settleOnAnswer bool, cal
 			br.Neutral()
 			return meta, &Failure{Kind: KindRejected, Err: err}
 		}
+		if i < len(targets)-1 {
+			r.metrics.Failovers.WithLabelValues(alias, t.Provider, failoverReason(err)).Inc()
+		}
 		if countsAgainstProvider(err) {
 			br.Failure()
 		} else {
@@ -360,6 +366,27 @@ func errOr(a, b error) error {
 		return a
 	}
 	return b
+}
+
+// failoverReason buckets a retryable error into a small fixed label set.
+func failoverReason(err error) string {
+	var pe *provider.Error
+	if !errors.As(err, &pe) {
+		return "network"
+	}
+	switch {
+	case pe.Timeout:
+		return "timeout"
+	case pe.StatusCode == 0:
+		return "network"
+	case pe.StatusCode == http.StatusTooManyRequests:
+		return "429"
+	case pe.StatusCode == http.StatusUnauthorized || pe.StatusCode == http.StatusForbidden:
+		return "auth"
+	case pe.StatusCode >= 500:
+		return "5xx"
+	}
+	return "other"
 }
 
 func outcomeOf(err error) string {

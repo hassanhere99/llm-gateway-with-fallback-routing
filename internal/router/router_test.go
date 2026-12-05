@@ -10,6 +10,7 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 )
 
@@ -128,7 +129,7 @@ func newFixture(t *testing.T, a, b *stub, fb time.Duration) *fixture {
 		Breaker: config.Breaker{FailureThreshold: 2, Cooldown: config.Duration(10 * time.Second)},
 	}
 	c := newClock()
-	r := newWithClock(cfg, map[string]provider.Provider{"a": a, "b": b}, discard(), c.Now)
+	r := newWithClock(cfg, map[string]provider.Provider{"a": a, "b": b}, discard(), metrics.New(), c.Now)
 	return &fixture{r: r, a: a, b: b, clock: c}
 }
 

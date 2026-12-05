@@ -16,6 +16,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/budget"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/ratelimit"
 )
@@ -63,10 +64,10 @@ func (f *fakeRecorder) Record(ev budget.Event) {
 
 // 1 USD per 1M input tokens and 2 USD per 1M output at "a"; 10 and 20 at "b".
 func budgetServer(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *fakeLimiter) http.Handler {
-	return budgetServerWith(p, fb, rec, lim)
+	return budgetServerWith(p, fb, rec, lim, metrics.New())
 }
 
-func budgetServerWith(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *fakeLimiter, mutate ...func(*config.Config)) http.Handler {
+func budgetServerWith(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *fakeLimiter, m *metrics.Metrics, mutate ...func(*config.Config)) http.Handler {
 	cfg := &config.Config{
 		Server: config.Server{MaxBodyBytes: 1 << 10, RequestTimeout: config.Duration(5 * time.Second)},
 		Models: map[string][]config.Target{
@@ -80,7 +81,7 @@ func budgetServerWith(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, li
 	for _, m := range mutate {
 		m(cfg)
 	}
-	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}))
+	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}), m)
 	s.Budget = fb
 	s.Ledger = rec
 	if lim != nil {
@@ -88,7 +89,7 @@ func budgetServerWith(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, li
 	}
 	s.Auth = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			pr := auth.Principal{TeamID: "team-1", TeamName: "acme", KeyID: "key-1", MonthlyBudgetMicroUSD: 5_000_000, RPMLimit: 60, TPMLimit: 1000}
+			pr := auth.Principal{TeamID: "team-1", TeamName: "acme", KeyID: "key-1", KeyPrefix: "lgw_abcd1234", MonthlyBudgetMicroUSD: 5_000_000, RPMLimit: 60, TPMLimit: 1000}
 			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), pr)))
 		})
 	}
@@ -245,7 +246,7 @@ func TestUsageEstimatedCounter(t *testing.T) {
 	p := &stubProvider{chat: func(context.Context, string, *api.ChatRequest) (*api.ChatResponse, error) {
 		return &api.ChatResponse{}, nil
 	}}
-	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}))
+	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}), metrics.New())
 	s.Ledger = &fakeRecorder{}
 	h := s.Handler()
 	post(h, chatBody)
@@ -335,7 +336,7 @@ func TestTruncatingProviderOpensBreaker(t *testing.T) {
 		return &stubProvider{items: []streamItem{{chunk: textChunk("a")}, {err: &provider.Error{Provider: "stub", Err: errors.New("reset")}}}}
 	}
 	p := cut()
-	h := budgetServerWith(p, &fakeBudget{}, &fakeRecorder{}, nil, func(c *config.Config) {
+	h := budgetServerWith(p, &fakeBudget{}, &fakeRecorder{}, nil, metrics.New(), func(c *config.Config) {
 		c.Breaker = config.Breaker{FailureThreshold: 3, Cooldown: config.Duration(time.Minute)}
 	})
 	for i := 0; i < 3; i++ {

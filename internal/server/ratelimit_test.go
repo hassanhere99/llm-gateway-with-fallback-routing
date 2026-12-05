@@ -15,6 +15,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/ratelimit"
 )
@@ -56,7 +57,7 @@ func limitedServer(p provider.Provider, lim *fakeLimiter) http.Handler {
 		Server: config.Server{MaxBodyBytes: 1 << 10, RequestTimeout: config.Duration(5 * time.Second)},
 		Models: map[string][]config.Target{"smart": {{Provider: "stub", Model: "m"}}},
 	}
-	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}))
+	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}), metrics.New())
 	s.Limiter = lim
 	s.Auth = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

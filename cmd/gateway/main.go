@@ -17,6 +17,7 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/budget"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
@@ -115,22 +116,38 @@ func serve() error {
 	ledger := budget.NewWriter(st, cfg.Ledger, log)
 	defer closeLedger(ledger, log, cfg.Server.ShutdownTimeout.Std())
 
-	app := server.New(cfg, providers, log)
+	m := metrics.New()
+	app := server.New(cfg, providers, log, m)
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	m.RegisterBreakers(names, app.BreakerState)
+	m.RegisterCounters(ledger.Dropped, app.UsageEstimated)
 	app.Auth = authn.Middleware
 	app.Limiter = limiter
 	app.Budget = spend
 	app.Ledger = ledger
 	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}, {Name: "redis", Fn: func(ctx context.Context) error { return redisx.Ping(ctx, rdb) }}}
 	srv := app.HTTP()
+	// Own listener so metrics are never reachable through the public port.
+	msrv := m.HTTP(cfg.Server.MetricsAddr)
 	errc := make(chan error, 1)
+	merrc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", srv.Addr)
 		errc <- srv.ListenAndServe()
+	}()
+	go func() {
+		log.Info("metrics listening", "addr", msrv.Addr)
+		merrc <- msrv.ListenAndServe()
 	}()
 
 	select {
 	case err := <-errc:
 		return fmt.Errorf("server: %w", err)
+	case err := <-merrc:
+		return fmt.Errorf("metrics server: %w", err)
 	case <-ctx.Done():
 	}
 
@@ -142,6 +159,12 @@ func serve() error {
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("server: %w", err)
+	}
+	if err := msrv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("metrics shutdown: %w", err)
+	}
+	if err := <-merrc; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("metrics server: %w", err)
 	}
 	closeLedger(ledger, log, cfg.Server.ShutdownTimeout.Std())
 	log.Info("stopped")

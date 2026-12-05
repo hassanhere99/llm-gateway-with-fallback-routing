@@ -14,6 +14,7 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/metrics"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 )
 
@@ -93,7 +94,7 @@ func testServer(p provider.Provider, mutate ...func(*config.Config)) http.Handle
 	for _, m := range mutate {
 		m(cfg)
 	}
-	return New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{})).Handler()
+	return New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}), metrics.New()).Handler()
 }
 
 func post(h http.Handler, body string) *countingRecorder {
@@ -491,7 +492,7 @@ func TestSummaryLog(t *testing.T) {
 		Providers: map[string]config.Provider{"stub": {Type: "openai", BaseURL: "http://x"}},
 		Models:    map[string][]config.Target{"smart": {{Provider: "stub", Model: "a"}, {Provider: "stub", Model: "b"}}},
 	}
-	h := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&buf)).Handler()
+	h := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&buf), metrics.New()).Handler()
 	post(h, `{"model":"smart","messages":[{"role":"user","content":"hi"}]}`)
 	out := buf.String()
 	for _, want := range []string{`"attempts":"stub/a:401,stub/b:ok"`, `"provider":"stub/b"`, `"alias":"smart"`, `"level":"ERROR"`} {
