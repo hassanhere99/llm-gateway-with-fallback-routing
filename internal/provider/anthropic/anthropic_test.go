@@ -127,6 +127,12 @@ func TestRequestTranslation(t *testing.T) {
 			want: map[string]any{"temperature": float64(0)},
 		},
 		{
+			name:   "top_p dropped when temperature is also set",
+			req:    api.ChatRequest{Messages: msgs("user", "hi"), Temperature: ptr(0.5), TopP: ptr(0.9)},
+			want:   map[string]any{"temperature": 0.5},
+			absent: []string{"top_p"},
+		},
+		{
 			name: "top_p, stop and user",
 			req:  api.ChatRequest{Messages: msgs("user", "hi"), TopP: ptr(0.9), Stop: api.StopList{"a", "b"}, User: "u-1"},
 			want: map[string]any{"top_p": 0.9, "stop_sequences": []any{"a", "b"}, "metadata": map[string]any{"user_id": "u-1"}},
