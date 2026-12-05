@@ -17,7 +17,11 @@ func write(t *testing.T, content string) string {
 	return p
 }
 
+const validProviders = "providers:\n  fake: { type: openai, base_url: \"http://fakeprovider:8081/v1\" }\n"
+
 func TestLoad(t *testing.T) {
+	t.Setenv("TEST_GW_KEY", "secret")
+	t.Setenv("TEST_GW_UNSET", "")
 	tests := []struct {
 		name    string
 		yaml    string
@@ -51,11 +55,42 @@ func TestLoad(t *testing.T) {
 			},
 		},
 		{name: "unknown field", yaml: "server:\n  adr: \":1\"\n", wantErr: "adr"},
-		{name: "unknown section", yaml: "providers: {}\n", wantErr: "providers"},
+		{name: "unknown section", yaml: "pricing: {}\n", wantErr: "pricing"},
 		{name: "bad duration", yaml: "server:\n  request_timeout: soon\n", wantErr: "invalid duration"},
 		{name: "empty addr", yaml: "server:\n  addr: \"\"\n", wantErr: "server.addr"},
 		{name: "negative body limit", yaml: "server:\n  max_body_bytes: -1\n", wantErr: "max_body_bytes"},
 		{name: "zero shutdown timeout", yaml: "server:\n  shutdown_timeout: 0s\n", wantErr: "shutdown_timeout"},
+		{
+			name: "providers and models",
+			yaml: validProviders + "models:\n  smart:\n    - { provider: fake, model: m1, first_byte_timeout: 15s }\n    - { provider: fake, model: m2 }\n",
+			check: func(t *testing.T, c *Config) {
+				ts := c.Models["smart"]
+				if len(ts) != 2 || ts[0].Model != "m1" || ts[0].FirstByteTimeout.Std() != 15*time.Second || ts[1].FirstByteTimeout != 0 {
+					t.Fatalf("targets = %+v", ts)
+				}
+				if got := c.Aliases(); len(got) != 1 || got[0] != "smart" {
+					t.Fatalf("aliases = %v", got)
+				}
+			},
+		},
+		{
+			name: "api key from env",
+			yaml: "providers:\n  p: { type: openai, base_url: \"https://x.test/v1\", api_key_env: TEST_GW_KEY }\n",
+			check: func(t *testing.T, c *Config) {
+				if c.Providers["p"].APIKey() != "secret" {
+					t.Fatal("api key not read from env")
+				}
+			},
+		},
+		{name: "unknown provider type", yaml: "providers:\n  p: { type: gemini, base_url: \"http://x\" }\n", wantErr: "type"},
+		{name: "bad base_url scheme", yaml: "providers:\n  p: { type: openai, base_url: \"ftp://x\" }\n", wantErr: "base_url"},
+		{name: "missing base_url", yaml: "providers:\n  p: { type: openai }\n", wantErr: "base_url"},
+		{name: "unset key env", yaml: "providers:\n  p: { type: openai, base_url: \"http://x\", api_key_env: TEST_GW_UNSET }\n", wantErr: "TEST_GW_UNSET"},
+		{name: "unknown provider in target", yaml: validProviders + "models:\n  a:\n    - { provider: nope, model: m }\n", wantErr: "nope"},
+		{name: "alias without targets", yaml: validProviders + "models:\n  a: []\n", wantErr: "at least one target"},
+		{name: "target without model", yaml: validProviders + "models:\n  a:\n    - { provider: fake }\n", wantErr: "model must not be empty"},
+		{name: "unknown target field", yaml: validProviders + "models:\n  a:\n    - { provider: fake, model: m, weight: 3 }\n", wantErr: "weight"},
+		{name: "anthropic type accepted", yaml: "providers:\n  a: { type: anthropic, base_url: \"https://api.anthropic.com\" }\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,7 +104,9 @@ func TestLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tt.check(t, c)
+			if tt.check != nil {
+				tt.check(t, c)
+			}
 		})
 	}
 }
