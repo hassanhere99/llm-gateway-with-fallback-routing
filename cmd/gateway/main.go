@@ -15,6 +15,7 @@ import (
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/server"
 )
@@ -106,7 +107,7 @@ func buildProviders(cfg *config.Config) (map[string]provider.Provider, error) {
 			case config.TypeOpenAI:
 				out[t.Provider] = openai.New(t.Provider, pc.BaseURL, pc.APIKey())
 			case config.TypeAnthropic:
-				return nil, fmt.Errorf("provider %q: anthropic adapter not implemented yet", t.Provider)
+				out[t.Provider] = anthropic.New(t.Provider, pc.BaseURL, pc.APIKey())
 			default:
 				return nil, fmt.Errorf("provider %q: unknown type %q", t.Provider, pc.Type)
 			}
