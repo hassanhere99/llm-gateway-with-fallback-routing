@@ -54,6 +54,27 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "breaker defaults",
+			yaml: "",
+			check: func(t *testing.T, c *Config) {
+				if c.Breaker.FailureThreshold != 5 || c.Breaker.Cooldown.Std() != 30*time.Second {
+					t.Fatalf("breaker = %+v", c.Breaker)
+				}
+			},
+		},
+		{
+			name: "breaker override",
+			yaml: "breaker:\n  failure_threshold: 3\n  cooldown: 10s\n",
+			check: func(t *testing.T, c *Config) {
+				if c.Breaker.FailureThreshold != 3 || c.Breaker.Cooldown.Std() != 10*time.Second {
+					t.Fatalf("breaker = %+v", c.Breaker)
+				}
+			},
+		},
+		{name: "breaker threshold zero", yaml: "breaker:\n  failure_threshold: 0\n", wantErr: "failure_threshold"},
+		{name: "breaker cooldown zero", yaml: "breaker:\n  cooldown: 0s\n", wantErr: "cooldown"},
+		{name: "negative first byte timeout", yaml: validProviders + "models:\n  a:\n    - { provider: fake, model: m, first_byte_timeout: -1s }\n", wantErr: "first_byte_timeout"},
 		{name: "unknown field", yaml: "server:\n  adr: \":1\"\n", wantErr: "adr"},
 		{name: "unknown section", yaml: "pricing: {}\n", wantErr: "pricing"},
 		{name: "bad duration", yaml: "server:\n  request_timeout: soon\n", wantErr: "invalid duration"},
@@ -65,7 +86,7 @@ func TestLoad(t *testing.T) {
 			yaml: validProviders + "models:\n  smart:\n    - { provider: fake, model: m1, first_byte_timeout: 15s }\n    - { provider: fake, model: m2 }\n",
 			check: func(t *testing.T, c *Config) {
 				ts := c.Models["smart"]
-				if len(ts) != 2 || ts[0].Model != "m1" || ts[0].FirstByteTimeout.Std() != 15*time.Second || ts[1].FirstByteTimeout != 0 {
+				if len(ts) != 2 || ts[0].Model != "m1" || ts[0].FirstByteTimeout.Std() != 15*time.Second || ts[1].FirstByteTimeout.Std() != DefaultFirstByteTimeout {
 					t.Fatalf("targets = %+v", ts)
 				}
 				if got := c.Aliases(); len(got) != 1 || got[0] != "smart" {

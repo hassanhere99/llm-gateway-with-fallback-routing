@@ -1,16 +1,19 @@
-.PHONY: build run run-fake test test-integration lint fmt up down logs
+.PHONY: build run run-fake run-fake-b test test-integration lint fmt up down logs smoke
 
 build:
 	go build -trimpath -o bin/gateway ./cmd/gateway
 	go build -trimpath -o bin/fakeprovider ./cmd/fakeprovider
 
-# Runs the gateway against a local fakeprovider (start it with `make run-fake`).
+# Runs the gateway against a local fakeprovider (start two with `make run-fake` and `make run-fake-b`).
 run:
-	sed 's#http://fakeprovider:#http://127.0.0.1:#' deploy/config.compose.yaml > /tmp/gateway.local.yaml
+	sed -e 's#http://fakeprovider-a:8081#http://127.0.0.1:8081#' -e 's#http://fakeprovider-b:8081#http://127.0.0.1:8082#' deploy/config.compose.yaml > /tmp/gateway.local.yaml
 	GATEWAY_CONFIG=/tmp/gateway.local.yaml go run ./cmd/gateway serve
 
 run-fake:
 	go run ./cmd/fakeprovider
+
+run-fake-b:
+	FAKE_ADDR=:8082 go run ./cmd/fakeprovider
 
 test:
 	go test -race ./...
@@ -33,3 +36,6 @@ down:
 
 logs:
 	docker compose logs -f
+
+smoke:
+	scripts/smoke.sh

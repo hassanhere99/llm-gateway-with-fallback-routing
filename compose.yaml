@@ -9,7 +9,9 @@ services:
     volumes:
       - ./deploy/config.compose.yaml:/etc/gateway/config.yaml:ro
     depends_on:
-      fakeprovider:
+      fakeprovider-a:
+        condition: service_healthy
+      fakeprovider-b:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "/gateway", "healthcheck"]
@@ -19,13 +21,28 @@ services:
       start_period: 3s
     restart: unless-stopped
 
-  fakeprovider:
+  fakeprovider-a:
     build: .
     entrypoint: ["/fakeprovider"]
     environment:
       FAKE_ADDR: ":8081"
     ports:
-      - "8081:8081"
+      - "8091:8081"
+    healthcheck:
+      test: ["CMD", "/fakeprovider", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 2s
+    restart: unless-stopped
+
+  fakeprovider-b:
+    build: .
+    entrypoint: ["/fakeprovider"]
+    environment:
+      FAKE_ADDR: ":8081"
+    ports:
+      - "8092:8081"
     healthcheck:
       test: ["CMD", "/fakeprovider", "-healthcheck"]
       interval: 5s

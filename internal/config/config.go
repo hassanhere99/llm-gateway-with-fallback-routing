@@ -46,7 +46,19 @@ type Config struct {
 	Server    Server              `yaml:"server"`
 	Providers map[string]Provider `yaml:"providers"`
 	// Models maps a client-facing alias to its ordered list of upstream targets.
-	Models map[string][]Target `yaml:"models"`
+	Models  map[string][]Target `yaml:"models"`
+	Breaker Breaker             `yaml:"breaker"`
+}
+
+// DefaultFirstByteTimeout applies to targets that do not set first_byte_timeout.
+const DefaultFirstByteTimeout = 30 * time.Second
+
+// Breaker configures the per-provider circuit breaker.
+type Breaker struct {
+	// FailureThreshold is the number of consecutive provider failures that opens the circuit.
+	FailureThreshold int `yaml:"failure_threshold"`
+	// Cooldown is how long an open circuit rejects before letting one probe through.
+	Cooldown Duration `yaml:"cooldown"`
 }
 
 // Provider is one upstream API. The key itself never lives in the file: APIKeyEnv names
@@ -69,7 +81,8 @@ func (p Provider) APIKey() string {
 type Target struct {
 	Provider string `yaml:"provider"`
 	Model    string `yaml:"model"`
-	// FirstByteTimeout of 0 means "no per-target limit". Used by failover in a later phase.
+	// FirstByteTimeout bounds the wait for the first byte (whole response when not
+	// streaming, first chunk when streaming). Unset or 0 becomes DefaultFirstByteTimeout.
 	FirstByteTimeout Duration `yaml:"first_byte_timeout"`
 }
 
@@ -93,13 +106,16 @@ type Server struct {
 }
 
 func defaults() Config {
-	return Config{Server: Server{
-		Addr:            ":8080",
-		MetricsAddr:     ":9090",
-		MaxBodyBytes:    1 << 20,
-		RequestTimeout:  Duration(120 * time.Second),
-		ShutdownTimeout: Duration(20 * time.Second),
-	}}
+	return Config{
+		Server: Server{
+			Addr:            ":8080",
+			MetricsAddr:     ":9090",
+			MaxBodyBytes:    1 << 20,
+			RequestTimeout:  Duration(120 * time.Second),
+			ShutdownTimeout: Duration(20 * time.Second),
+		},
+		Breaker: Breaker{FailureThreshold: 5, Cooldown: Duration(30 * time.Second)},
+	}
 }
 
 // Load reads, parses and validates the config file at path. Unknown fields are errors so
@@ -115,6 +131,13 @@ func Load(path string) (*Config, error) {
 	// io.EOF means an empty file, which is valid: everything defaults.
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	for _, targets := range cfg.Models {
+		for i := range targets {
+			if targets[i].FirstByteTimeout == 0 {
+				targets[i].FirstByteTimeout = Duration(DefaultFirstByteTimeout)
+			}
+		}
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config %s: %w", path, err)
@@ -139,6 +162,12 @@ func (c *Config) validate() error {
 	}
 	if s.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("server.shutdown_timeout must be > 0"))
+	}
+	if c.Breaker.FailureThreshold < 1 {
+		errs = append(errs, errors.New("breaker.failure_threshold must be >= 1"))
+	}
+	if c.Breaker.Cooldown <= 0 {
+		errs = append(errs, errors.New("breaker.cooldown must be > 0"))
 	}
 	errs = append(errs, c.validateProviders()...)
 	errs = append(errs, c.validateModels()...)
@@ -187,8 +216,8 @@ func (c *Config) validateModels() []error {
 			if t.Model == "" {
 				errs = append(errs, fmt.Errorf("models.%s[%d].model must not be empty", alias, i))
 			}
-			if t.FirstByteTimeout < 0 {
-				errs = append(errs, fmt.Errorf("models.%s[%d].first_byte_timeout must not be negative", alias, i))
+			if t.FirstByteTimeout <= 0 {
+				errs = append(errs, fmt.Errorf("models.%s[%d].first_byte_timeout must be > 0", alias, i))
 			}
 		}
 	}

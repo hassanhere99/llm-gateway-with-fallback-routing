@@ -125,6 +125,7 @@ Errors always use the OpenAI shape so SDKs surface them properly:
 | RPM/TPM exceeded | 429 + `Retry-After` | `rate_limit_error` |
 | Monthly budget exhausted | 402 | `insufficient_quota` |
 | Every target failed | 502 (504 if all timed out) | `upstream_error` |
+| Every target's circuit breaker is open | 503, code `all_providers_unavailable` | `upstream_error` |
 
 Response headers on proxied requests: `X-Request-ID`, `X-Gateway-Provider`
 (the target that answered, e.g. `anthropic/claude-sonnet-4-5`), `X-Gateway-Attempts`.

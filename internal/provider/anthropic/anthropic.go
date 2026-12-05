@@ -139,7 +139,11 @@ func (c *Client) translateRequest(model string, req *api.ChatRequest, stream boo
 		t := min(*req.Temperature, 1)
 		out.Temperature = &t
 	}
-	out.TopP = req.TopP
+	// Newer Anthropic models reject a request that sets both temperature and top_p, so
+	// temperature wins when a client sends both.
+	if req.Temperature == nil {
+		out.TopP = req.TopP
+	}
 	out.StopSequences = req.Stop
 	if req.User != "" {
 		out.Metadata = &metadata{UserID: req.User}

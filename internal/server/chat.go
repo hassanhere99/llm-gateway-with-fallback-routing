@@ -6,13 +6,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
-	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
 
 const typeInvalidRequest = "invalid_request_error"
+
+// statusClientClosedRequest is nginx's non-standard code, used so the access log does not
+// show a 200 for a request whose client left before an answer existed.
+const statusClientClosedRequest = 499
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.Server.MaxBodyBytes)
@@ -35,63 +40,48 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Server.RequestTimeout.Std())
 	defer cancel()
 
-	// Phase 3 turns this into a loop over targets; the first-chunk-before-headers rule
-	// in serveStream is what makes failing over safe.
-	target := targets[0]
-	prov, ok := s.providers[target.Provider]
-	if !ok {
-		s.log.ErrorContext(ctx, "provider not wired", "provider", target.Provider, "request_id", RequestIDFrom(ctx))
-		api.WriteError(w, http.StatusInternalServerError, "server_error", "internal_error", "internal server error")
-		return
-	}
-
 	if req.Stream {
-		s.serveStream(ctx, w, req, target, prov)
+		s.serveStream(ctx, w, req)
 		return
 	}
-	s.serveChat(ctx, w, req, target, prov)
+	s.serveChat(ctx, w, req)
 }
 
-func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, t config.Target, prov provider.Provider) {
-	resp, err := prov.Chat(ctx, t.Model, req)
+func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest) {
+	resp, meta, err := s.router.Chat(ctx, req.Model, req)
+	s.logAttempts(ctx, req.Model, meta)
 	if err != nil {
-		s.writeUpstreamError(ctx, w, t, err)
+		s.writeRouteError(ctx, w, meta, err)
 		return
 	}
+	setRouteHeaders(w.Header(), meta)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Gateway-Provider", t.Provider+"/"+t.Model)
 	// The status line is already sent; an encode failure means the client went away.
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, t config.Target, prov provider.Provider) {
-	st, err := prov.ChatStream(ctx, t.Model, req)
+func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest) {
+	// The router returns only once the first chunk is in hand, so no header has gone out
+	// yet and failing over to another target was still possible.
+	st, meta, err := s.router.ChatStream(ctx, req.Model, req)
+	s.logAttempts(ctx, req.Model, meta)
 	if err != nil {
-		s.writeUpstreamError(ctx, w, t, err)
+		s.writeRouteError(ctx, w, meta, err)
 		return
 	}
 	defer func() { _ = st.Close() }()
-
-	// Read the first chunk before any header goes out: until then an upstream failure can
-	// still be reported as a proper HTTP error (and, in phase 3, failed over).
-	chunk, err := st.Recv()
-	if errors.Is(err, io.EOF) {
-		err = &provider.Error{Provider: t.Provider, Message: "upstream stream ended without data"}
-	}
-	if err != nil {
-		s.writeUpstreamError(ctx, w, t, err)
-		return
-	}
+	t := meta.Answered
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
-	h.Set("X-Gateway-Provider", t.Provider+"/"+t.Model)
+	setRouteHeaders(h, meta)
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	wantUsage := req.WantsUsage()
 
+	chunk := st.First
 	for {
 		// We always ask upstream for usage; the client only sees it if it asked too.
 		if wantUsage || !chunk.IsUsageOnly() {
@@ -119,6 +109,34 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 			return
 		}
 	}
+}
+
+func setRouteHeaders(h http.Header, meta router.Meta) {
+	if n := meta.Calls(); n > 0 {
+		h.Set("X-Gateway-Attempts", strconv.Itoa(n))
+	}
+	if t := meta.Answered; t.Provider != "" {
+		h.Set("X-Gateway-Provider", t.Provider+"/"+t.Model)
+	}
+}
+
+// logAttempts writes the one summary line per request, plus a loud line for every
+// 401/403 because those mean our own provider key is wrong.
+func (s *Server) logAttempts(ctx context.Context, alias string, meta router.Meta) {
+	id := RequestIDFrom(ctx)
+	for _, a := range meta.Attempts {
+		var pe *provider.Error
+		if errors.As(a.Err, &pe) && (pe.StatusCode == http.StatusUnauthorized || pe.StatusCode == http.StatusForbidden) {
+			s.log.ErrorContext(ctx, "provider rejected our credentials; check its API key",
+				"provider", a.Target.Provider, "upstream_status", pe.StatusCode, "request_id", id)
+		}
+	}
+	answered := ""
+	if t := meta.Answered; t.Provider != "" {
+		answered = t.Provider + "/" + t.Model
+	}
+	s.log.InfoContext(ctx, "chat routed",
+		"alias", alias, "attempts", meta.Summary(), "provider", answered, "request_id", id)
 }
 
 func writeEvent(w io.Writer, rc *http.ResponseController, v any) error {
@@ -149,22 +167,32 @@ func writeRequestError(w http.ResponseWriter, err error) {
 	}
 }
 
-// writeUpstreamError maps a provider failure to what the client sees. Only the message
+// writeRouteError maps a router failure to what the client sees. Only the message
 // extracted from a 4xx is passed through; anything else is replaced with a generic one so
 // upstream internals never leak.
-func (s *Server) writeUpstreamError(ctx context.Context, w http.ResponseWriter, t config.Target, err error) {
-	var pe *provider.Error
-	if !errors.As(err, &pe) {
-		pe = &provider.Error{Provider: t.Provider, Err: err}
+func (s *Server) writeRouteError(ctx context.Context, w http.ResponseWriter, meta router.Meta, err error) {
+	var f *router.Failure
+	if !errors.As(err, &f) {
+		f = &router.Failure{Kind: router.KindUpstream, Err: err}
 	}
-	s.log.WarnContext(ctx, "upstream error",
-		"provider", t.Provider, "model", t.Model, "upstream_status", pe.StatusCode,
-		"timeout", pe.Timeout, "request_id", RequestIDFrom(ctx), "error", pe.Error())
+	setRouteHeaders(w.Header(), meta)
+	if f.Kind == router.KindCanceled {
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	}
+	var pe *provider.Error
+	if errors.As(f.Err, &pe) {
+		s.log.WarnContext(ctx, "upstream error",
+			"provider", pe.Provider, "upstream_status", pe.StatusCode,
+			"timeout", pe.Timeout, "request_id", RequestIDFrom(ctx), "error", pe.Error())
+	}
 
 	switch {
-	case pe.Timeout:
+	case f.Kind == router.KindUnavailable:
+		api.WriteError(w, http.StatusServiceUnavailable, "upstream_error", "all_providers_unavailable", "all upstream providers are temporarily unavailable")
+	case f.Kind == router.KindTimeout:
 		api.WriteError(w, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "upstream provider timed out")
-	case passthroughStatus(pe.StatusCode):
+	case f.Kind == router.KindRejected && pe != nil && passthroughStatus(pe.StatusCode):
 		api.WriteError(w, pe.StatusCode, typeInvalidRequest, "upstream_rejected", pe.Message)
 	default:
 		api.WriteError(w, http.StatusBadGateway, "upstream_error", "upstream_failure", "upstream provider error")
