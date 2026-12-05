@@ -55,9 +55,9 @@ export function chat(phase) {
   servedBy.add(1, { provider, ...(phase ? { phase } : {}) });
 }
 
-// phaseAt names the outage window the current moment falls in, relative to test start.
+// phaseAt names the outage window the current moment falls in, relative to test start (the control scenarios use the same clock via startTime).
 export function phaseAt(outageStartS, outageEndS) {
-  const t = (Date.now() - exec.instance.startTime) / 1000;
+  const t = exec.instance.currentTestRunDuration / 1000;
   if (t < outageStartS) return 'pre';
   return t < outageEndS ? 'outage' : 'post';
 }

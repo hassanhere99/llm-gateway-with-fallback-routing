@@ -43,7 +43,7 @@ client (OpenAI SDK)
    │  Authorization: Bearer lgw_...
    ▼
 ┌──────────────────────── gateway (Go) ────────────────────────┐
-│ middleware: request-id → recover → access log → body limit   │
+│ middleware: request-id → access log → recover → body limit   │
 │ auth: key hash → team (in-memory cache, 30s TTL) ── Postgres │
 │ ratelimit: RPM + TPM token buckets (Lua) ─────────── Redis   │
 │ budget: reserve estimated cost (Lua) ─────────────── Redis   │
@@ -75,7 +75,7 @@ internal/store/       Postgres pool, embedded migrations, queries
 internal/metrics/     Prometheus collectors
 internal/server/      HTTP handlers, middleware, SSE writer, lifecycle
 deploy/               prometheus.yml, grafana provisioning + dashboard JSON
-loadtest/             k6 scripts
+loadtest/             k6 load + chaos scripts (driver: scripts/loadtest.sh)
 ```
 
 Rule: `cmd/` only wires things together. No business logic in `main.go`.
@@ -128,8 +128,12 @@ Errors always use the OpenAI shape so SDKs surface them properly:
 | Every target failed | 502 (504 if all timed out) | `upstream_error` |
 | Every target's circuit breaker is open | 503, code `all_providers_unavailable` | `upstream_error` |
 
+A client that disconnects before an answer exists is recorded as 499 in the access log,
+ledger and metrics (nothing is written to the closed connection).
+
 Response headers on proxied requests: `X-Request-ID`, `X-Gateway-Provider`
-(the target that answered, e.g. `anthropic/claude-sonnet-4-5`), `X-Gateway-Attempts`.
+(the target that answered, e.g. `anthropic/claude-sonnet-4-5`), `X-Gateway-Attempts`,
+and `x-ratelimit-{limit,remaining}-{requests,tokens}` after the rate limiter admitted it.
 
 ---
 
@@ -342,8 +346,9 @@ Every log line for a request carries `request_id`, `team`, `alias`. Prompts and
 completions are never logged.
 
 Grafana dashboard (provisioned from JSON in `deploy/`): request rate by code, p50/p95/p99
-latency and TTFT by provider, failovers, breaker state, spend by team vs budget,
-rate-limit rejections.
+latency and TTFT by provider, failovers, breaker state, spend rate and month-to-date
+cost by team, rate-limit and budget rejections, ledger drops. The budget itself is not a
+metric (it lives in Postgres and Redis), so the dashboard shows spend, not spend against budget.
 
 ---
 
@@ -352,17 +357,17 @@ rate-limit rejections.
 Each phase is one PR whose base is the previous phase's branch. Review bottom-up; merge
 bottom-up. Every PR must leave `make lint test` green and CI passing.
 
-| # | Branch | Scope | Done when |
-|---|---|---|---|
-| 0 | `phase/00-skeleton` | go.mod, `gateway serve` with `/healthz`, slog, config skeleton, graceful shutdown, Dockerfile, compose, Makefile, golangci-lint, GitHub Actions (lint, test, docker build) | `docker compose up` serves `/healthz`; CI green |
-| 1 | `phase/01-proxy` | `internal/api` types, provider interface, OpenAI adapter (non-stream + stream), SSE writer, `/v1/chat/completions` routed to the first target of an alias, `/v1/models`, `cmd/fakeprovider` with failure modes | Streaming and non-streaming work end-to-end against fakeprovider in compose; CI smoke test |
-| 2 | `phase/02-anthropic` | Anthropic adapter: request/response + streaming event translation, usage extraction; Ollama via OpenAI adapter | Table-driven translation tests incl. streaming fixtures |
-| 3 | `phase/03-failover` | Router failover loop, retryable classification, per-target first-byte timeout, circuit breaker, response headers | Tests: 5xx → next target, 400 → no failover, stream fails before first byte → failover, mid-stream → SSE error, breaker transitions |
-| 4 | `phase/04-auth` | Postgres pool, migration runner, `gateway migrate`, `gateway teams create`, `gateway keys create/revoke`, auth middleware + cache, `/readyz` | Integration tests against real Postgres |
-| 5 | `phase/05-ratelimit` | Redis client, Lua token buckets, 429 + `Retry-After`, TPM post-debit | miniredis unit tests + one integration test with real Redis |
-| 6 | `phase/06-budget` | Pricing, reserve/settle Lua, cold-start seed, async ledger writer | Tests for reserve/settle/release, seeding, ledger flush on shutdown |
-| 7 | `phase/07-observability` | Metrics, Prometheus + Grafana in compose with provisioned dashboard | Dashboard loads in compose with data from fakeprovider traffic |
-| 8 | `phase/08-hardening` | k6 load test + chaos script (kill a provider mid-load), server timeouts audit, README with architecture, quickstart and how to read the results | `make loadtest` runs; README is complete |
+| # | Branch | Scope | Done when | Status |
+|---|---|---|---|---|
+| 0 | `phase/00-skeleton` | go.mod, `gateway serve` with `/healthz`, slog, config skeleton, graceful shutdown, Dockerfile, compose, Makefile, golangci-lint, GitHub Actions (lint, test, docker build) | `docker compose up` serves `/healthz`; CI green | Done |
+| 1 | `phase/01-proxy` | `internal/api` types, provider interface, OpenAI adapter (non-stream + stream), SSE writer, `/v1/chat/completions` routed to the first target of an alias, `/v1/models`, `cmd/fakeprovider` with failure modes | Streaming and non-streaming work end-to-end against fakeprovider in compose; CI smoke test | Done |
+| 2 | `phase/02-anthropic` | Anthropic adapter: request/response + streaming event translation, usage extraction; Ollama via OpenAI adapter | Table-driven translation tests incl. streaming fixtures | Done |
+| 3 | `phase/03-failover` | Router failover loop, retryable classification, per-target first-byte timeout, circuit breaker, response headers | Tests: 5xx → next target, 400 → no failover, stream fails before first byte → failover, mid-stream → SSE error, breaker transitions | Done |
+| 4 | `phase/04-auth` | Postgres pool, migration runner, `gateway migrate`, `gateway teams create`, `gateway keys create/revoke`, auth middleware + cache, `/readyz` | Integration tests against real Postgres | Done |
+| 5 | `phase/05-ratelimit` | Redis client, Lua token buckets, 429 + `Retry-After`, TPM post-debit | miniredis unit tests + one integration test with real Redis | Done |
+| 6 | `phase/06-budget` | Pricing, reserve/settle Lua, cold-start seed, async ledger writer | Tests for reserve/settle/release, seeding, ledger flush on shutdown | Done |
+| 7 | `phase/07-observability` | Metrics, Prometheus + Grafana in compose with provisioned dashboard | Dashboard loads in compose with data from fakeprovider traffic | Done |
+| 8 | `phase/08-hardening` | k6 load test + chaos script (fail a provider mid-load), hardening audit (§9), README with architecture, quickstart and measured results | `make loadtest` / `make chaos` run locally and in the `loadtest` workflow; README is complete | Done |
 
 ### Definition of done for every PR
 
@@ -370,3 +375,17 @@ bottom-up. Every PR must leave `make lint test` green and CI passing.
 - New behaviour has tests. Bug-prone logic (translation, failover, Lua) has table tests.
 - No new dependency without a one-line justification in the PR description.
 - PR description: what, why, how to verify locally, and anything deliberately left out.
+
+---
+
+## 9. Operational limits (hardening audit)
+
+| Area | Decision |
+|---|---|
+| Public listener | `ReadHeaderTimeout` 5s, `ReadTimeout` 30s, `IdleTimeout` 120s, `MaxHeaderBytes` 32 KiB. No `WriteTimeout`: it would cut off SSE streams; `request_timeout` bounds the request instead |
+| Metrics listener | Same idea with `WriteTimeout` 30s (responses are small), `MaxHeaderBytes` 16 KiB |
+| Request bodies | One `bodyLimit` middleware wraps the whole mux, so every route is capped at `server.max_body_bytes` (413 `request_too_large`) |
+| Upstream bodies | Non-stream provider responses are capped at 10 MiB (`provider.MaxResponseBytes`); exceeding it is a provider failure and fails over. SSE lines are capped at 4 MiB |
+| Shutdown | SIGTERM: stop accepting and drain in-flight requests (bounded by `shutdown_timeout`, then connections are closed) → flush the usage ledger → close Redis and Postgres → stop the metrics listener |
+| Containers | Non-root, read-only root filesystem, `no-new-privileges`, all capabilities dropped, CPU/memory limits (compose, local) |
+| CI | `govulncheck` in the lint job via `go run ...@latest` (not a go.mod dependency) |
