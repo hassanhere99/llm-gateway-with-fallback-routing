@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/config"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/anthropic"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/provider/openai"
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/server"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/store"
 )
 
 func main() {
@@ -31,9 +34,18 @@ func main() {
 		err = serve()
 	case "healthcheck":
 		err = healthcheck()
+	case "migrate":
+		err = runMigrate(os.Args[2:])
+	case "teams":
+		err = runTeams(os.Args[2:])
+	case "keys":
+		err = runKeys(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (want serve or healthcheck)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (want serve, migrate, teams, keys or healthcheck)\n", cmd)
 		os.Exit(2)
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -68,7 +80,26 @@ func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	srv := server.New(cfg, providers, log).HTTP()
+	// No auto-migrate: schema changes are an explicit `gateway migrate` step.
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	st := store.New(pool)
+
+	authn := auth.New(func(ctx context.Context, h [32]byte) (auth.Principal, error) {
+		p, err := st.LookupKey(ctx, h)
+		if errors.Is(err, store.ErrNotFound) {
+			return auth.Principal{}, auth.ErrUnknownKey
+		}
+		return p, err
+	}, log, nil)
+
+	app := server.New(cfg, providers, log)
+	app.Auth = authn.Middleware
+	app.Checks = []server.Check{{Name: "postgres", Fn: st.Ping}}
+	srv := app.HTTP()
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", srv.Addr)

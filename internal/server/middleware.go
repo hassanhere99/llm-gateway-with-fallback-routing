@@ -9,11 +9,32 @@ import (
 	"time"
 
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/api"
+	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/auth"
 )
 
 type ctxKey int
 
-const requestIDKey ctxKey = 0
+const (
+	requestIDKey ctxKey = iota
+	logFieldsKey
+)
+
+// logFields is filled in by inner middleware so the outer access log can report who
+// made the request: the auth middleware replaces the request context, so the access log
+// cannot see the Principal directly.
+type logFields struct{ team, keyPrefix string }
+
+// annotate copies the authenticated principal into the access log's fields.
+func annotate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := auth.PrincipalFrom(r.Context()); ok {
+			if lf, ok := r.Context().Value(logFieldsKey).(*logFields); ok {
+				lf.team, lf.keyPrefix = p.TeamName, p.KeyPrefix
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // RequestIDFrom returns the request ID stored by the requestID middleware.
 func RequestIDFrom(ctx context.Context) string {
@@ -114,15 +135,20 @@ func accessLog(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(rec, r)
-			log.InfoContext(r.Context(), "request",
+			lf := &logFields{}
+			next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), logFieldsKey, lf)))
+			attrs := []any{
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rec.status,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"request_id", RequestIDFrom(r.Context()),
 				"bytes", rec.bytes,
-			)
+			}
+			if lf.team != "" {
+				attrs = append(attrs, "team", lf.team, "key_prefix", lf.keyPrefix)
+			}
+			log.InfoContext(r.Context(), "request", attrs...)
 		})
 	}
 }

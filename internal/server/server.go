@@ -2,6 +2,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -11,8 +13,20 @@ import (
 	"github.com/hassanhere99/llm-gateway-with-fallback-routing/internal/router"
 )
 
+// Check is a named readiness probe, e.g. "postgres". Redis joins in a later phase.
+type Check struct {
+	Name string
+	Fn   func(ctx context.Context) error
+}
+
 // Server holds the dependencies of the HTTP handlers.
 type Server struct {
+	// Auth wraps the /v1 routes. cmd/gateway always sets it; it is nil only in tests of
+	// handlers that are not about authentication.
+	Auth func(http.Handler) http.Handler
+	// Checks are run by /readyz.
+	Checks []Check
+
 	cfg     *config.Config
 	router  *router.Router
 	log     *slog.Logger
@@ -41,8 +55,9 @@ func (s *Server) HTTP() *http.Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
-	mux.HandleFunc("POST /v1/chat/completions", s.handleChat)
-	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.Handle("POST /v1/chat/completions", s.protect(s.handleChat))
+	mux.Handle("GET /v1/models", s.protect(s.handleModels))
 
 	// Request ID is outermost so every log line has it; the access log wraps recovery so
 	// a recovered panic is logged as the 500 it produced.
@@ -56,4 +71,34 @@ func (s *Server) Handler() http.Handler {
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
+}
+
+// protect puts the /v1 routes behind authentication; health and readiness stay open.
+func (s *Server) protect(h http.HandlerFunc) http.Handler {
+	if s.Auth == nil {
+		return h
+	}
+	return s.Auth(annotate(h))
+}
+
+const readyCheckTimeout = time.Second
+
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	body := map[string]string{"status": "ready"}
+	code := http.StatusOK
+	for _, c := range s.Checks {
+		ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
+		err := c.Fn(ctx)
+		cancel()
+		if err != nil {
+			// The detail goes to the log; /readyz is unauthenticated so it only says which dependency.
+			s.log.WarnContext(r.Context(), "readiness check failed", "check", c.Name, "error", err)
+			body[c.Name] = "unavailable"
+			body["status"] = "not_ready"
+			code = http.StatusServiceUnavailable
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
 }

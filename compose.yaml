@@ -6,9 +6,12 @@ services:
     environment:
       GATEWAY_CONFIG: /etc/gateway/config.yaml
       LOG_LEVEL: info
+      DATABASE_URL: &database_url postgres://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432/gateway?sslmode=disable
     volumes:
       - ./deploy/config.compose.yaml:/etc/gateway/config.yaml:ro
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       fakeprovider-a:
         condition: service_healthy
       fakeprovider-b:
@@ -20,6 +23,35 @@ services:
       retries: 5
       start_period: 3s
     restart: unless-stopped
+
+  # Local development only: the default password is public. Never reuse this service
+  # definition or password anywhere that is reachable from a network you do not control.
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gateway}
+      POSTGRES_DB: gateway
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot: applies pending migrations, then exits. The gateway never migrates itself.
+  migrate:
+    build: .
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: *database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   fakeprovider-a:
     build: .
@@ -63,4 +95,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  pgdata:
   ollama:
