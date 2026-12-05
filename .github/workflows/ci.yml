@@ -23,6 +23,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      # Run through `go run` (not a go.mod dependency) so it always has the current
+      # vulnerability database and Go's own standard-library fixes.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   test:
     runs-on: ubuntu-latest
