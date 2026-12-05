@@ -13,10 +13,14 @@ providers:
   anthropic: { type: anthropic, base_url: "https://api.anthropic.com", api_key_env: ANTHROPIC_API_KEY }
   ollama:    { type: openai,    base_url: "http://ollama:11434/v1" }  # OpenAI-compatible, no key needed; see README "Ollama"
 
-models:                    # alias -> ordered targets (only the first is used until failover lands)
+models:                    # alias -> ordered targets, tried in order; first_byte_timeout defaults to 30s
   smart:
     - { provider: anthropic, model: claude-sonnet-4-5, first_byte_timeout: 15s }
     - { provider: openai,    model: gpt-4.1,           first_byte_timeout: 15s }
   fast:
     - { provider: openai, model: gpt-4.1-mini }
     - { provider: ollama, model: llama3.2 }
+
+breaker:                   # per provider
+  failure_threshold: 5     # consecutive failures that open the circuit
+  cooldown: 30s            # how long it stays open before one probe request is let through

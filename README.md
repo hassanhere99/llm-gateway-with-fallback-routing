@@ -42,7 +42,10 @@ models:
 ```
 make lint test                   # golangci-lint + go test -race ./...
 make run-fake                    # fake OpenAI-compatible upstream on :8081
-make run                         # gateway on :8080 pointing at it (deploy/config.compose.yaml)
+make run-fake-b                  # a second one on :8082 (the failover target)
+make run                         # gateway on :8080 pointing at both (deploy/config.compose.yaml)
+make smoke                       # failover + breaker checks; against `make up` or the local setup
+                                 # (locally: FAKE_A=http://localhost:8081 make smoke)
 ```
 
 Requires Go 1.24+ and golangci-lint v2.

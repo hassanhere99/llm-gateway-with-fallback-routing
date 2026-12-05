@@ -1,13 +1,20 @@
-# Config used by docker compose and CI: every alias is served by the fake upstream.
+# Config used by docker compose and CI: every alias is served by the fake upstreams.
 server:
   addr: ":8080"
   metrics_addr: ":9090"
 
 providers:
-  fake: { type: openai, base_url: "http://fakeprovider:8081/v1" }
+  fake-a: { type: openai, base_url: "http://fakeprovider-a:8081/v1" }
+  fake-b: { type: openai, base_url: "http://fakeprovider-b:8081/v1" }
 
 models:
   default:
-    - { provider: fake, model: ok }
+    - { provider: fake-a, model: ok }
+    - { provider: fake-b, model: ok }
   broken:
-    - { provider: fake, model: fail-500 }
+    - { provider: fake-a, model: fail-500 }
+
+# Low values so scripts/smoke.sh can watch the breaker open in a few requests.
+breaker:
+  failure_threshold: 3
+  cooldown: 10s
