@@ -407,3 +407,76 @@ func TestUnknownAlias(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// drain mimics the handler: read to the end, and report a mid-stream error as Fail.
+func drain(t *testing.T, st *Stream) {
+	t.Helper()
+	for {
+		_, err := st.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			st.Fail()
+			break
+		}
+	}
+	_ = st.Close()
+}
+
+func TestStreamCutAfterFirstChunkOpensBreaker(t *testing.T) {
+	cut := &stub{items: []streamItem{{chunk: chunk("a")}, {err: httpErr("a", 500)}}}
+	f := newFixture(t, cut, &stub{items: []streamItem{{chunk: chunk("x")}, {err: io.EOF}}}, time.Second)
+	// Threshold is 2. Each stream gets its first chunk (which used to reset the count)
+	// and then dies; only the mid-stream failures can open the breaker.
+	for i := 0; i < 2; i++ {
+		if s, _ := f.r.BreakerState("a"); s != StateClosed {
+			t.Fatalf("breaker %v before stream %d", s, i)
+		}
+		st, meta, err := f.r.ChatStream(context.Background(), "m", req)
+		if err != nil || meta.Answered.Provider != "a" {
+			t.Fatalf("stream %d: %v %+v", i, err, meta)
+		}
+		drain(t, st)
+	}
+	if s, _ := f.r.BreakerState("a"); s != StateOpen {
+		t.Fatalf("breaker = %v after 2 truncated streams, want open", s)
+	}
+	_, meta, err := f.r.ChatStream(context.Background(), "m", req)
+	if err != nil || meta.Answered.Provider != "b" || meta.Summary() != "a/ma:skipped_open,b/mb:ok" {
+		t.Fatalf("after open: %v %q", err, meta.Summary())
+	}
+}
+
+func TestCompletedStreamsKeepBreakerClosed(t *testing.T) {
+	f := newFixture(t, &stub{items: []streamItem{{chunk: chunk("a")}, {err: io.EOF}}}, &stub{}, time.Second)
+	f.r.breakers["a"].Failure() // one short of the threshold
+	st, _, err := f.r.ChatStream(context.Background(), "m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st)
+	f.r.breakers["a"].Failure() // would open if the clean stream had not reset the count
+	if s, _ := f.r.BreakerState("a"); s != StateClosed {
+		t.Fatalf("breaker = %v, want closed", s)
+	}
+}
+
+func TestAbandonedStreamReleasesHalfOpenProbe(t *testing.T) {
+	f := newFixture(t, &stub{items: []streamItem{{chunk: chunk("a")}, {chunk: chunk("b")}}}, &stub{}, time.Second)
+	br := f.r.breakers["a"]
+	br.Failure()
+	br.Failure()
+	f.clock.Advance(11 * time.Second)
+	st, _, err := f.r.ChatStream(context.Background(), "m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := f.r.BreakerState("a"); s != StateHalfOpen {
+		t.Fatalf("breaker = %v, want half-open while the probe streams", s)
+	}
+	_ = st.Close() // client left before the end: neither success nor failure
+	if !br.Allow() {
+		t.Fatal("probe slot still taken after Close")
+	}
+}

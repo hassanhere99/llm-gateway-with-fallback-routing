@@ -96,17 +96,52 @@ func (m Meta) Summary() string {
 }
 
 // Stream is an open upstream stream whose first chunk has already been read.
+//
+// The provider's breaker is not told anything at first chunk: a provider that answers
+// and then cuts every stream is unhealthy, and a Success there would reset the failure
+// count that Fail is trying to build. The verdict comes at the end: io.EOF from Recv is
+// a Success, Fail is a Failure, and Close without either releases the breaker neutrally
+// (client left). Until then a half-open breaker's probe slot stays taken, bounded by the
+// request timeout.
 type Stream struct {
 	First  *api.ChatChunk
 	st     provider.Stream
 	cancel context.CancelFunc
+	br     *Breaker
+
+	eof      bool
+	resolved bool
 }
 
 // Recv returns the chunks after First, then io.EOF.
-func (s *Stream) Recv() (*api.ChatChunk, error) { return s.st.Recv() }
+func (s *Stream) Recv() (*api.ChatChunk, error) {
+	c, err := s.st.Recv()
+	if errors.Is(err, io.EOF) {
+		s.eof = true
+	}
+	return c, err
+}
 
-// Close closes the upstream stream and releases its context.
+// Fail records that the upstream broke the stream after the first chunk, against the
+// provider's breaker. Call it for upstream faults only, not for a departed client.
+func (s *Stream) Fail() {
+	if !s.resolved {
+		s.resolved = true
+		s.br.Failure()
+	}
+}
+
+// Close closes the upstream stream, settles the breaker if Fail has not and releases
+// the stream's context. It must be called exactly once, from the goroutine that called Recv.
 func (s *Stream) Close() error {
+	if !s.resolved {
+		s.resolved = true
+		if s.eof {
+			s.br.Success()
+		} else {
+			s.br.Neutral()
+		}
+	}
 	err := s.st.Close()
 	s.cancel()
 	return err
@@ -151,7 +186,7 @@ func (r *Router) BreakerState(providerName string) (State, bool) {
 // Chat serves a non-streaming request, failing over between targets.
 func (r *Router) Chat(ctx context.Context, alias string, req *api.ChatRequest) (*api.ChatResponse, Meta, error) {
 	var resp *api.ChatResponse
-	meta, err := r.run(ctx, alias, func(a *attempt, p provider.Provider, t config.Target) error {
+	meta, err := r.run(ctx, alias, true, func(a *attempt, p provider.Provider, t config.Target) error {
 		defer a.cancel()
 		var err error
 		resp, err = p.Chat(a.ctx, t.Model, req)
@@ -170,7 +205,7 @@ func (r *Router) Chat(ctx context.Context, alias string, req *api.ChatRequest) (
 // happens before that point; afterwards the caller owns the stream and must Close it.
 func (r *Router) ChatStream(ctx context.Context, alias string, req *api.ChatRequest) (*Stream, Meta, error) {
 	var out *Stream
-	meta, err := r.run(ctx, alias, func(a *attempt, p provider.Provider, t config.Target) error {
+	meta, err := r.run(ctx, alias, false, func(a *attempt, p provider.Provider, t config.Target) error {
 		st, err := p.ChatStream(a.ctx, t.Model, req)
 		if err != nil {
 			return err
@@ -186,7 +221,7 @@ func (r *Router) ChatStream(ctx context.Context, alias string, req *api.ChatRequ
 			_ = st.Close()
 			return err
 		}
-		out = &Stream{First: chunk, st: st, cancel: a.cancel}
+		out = &Stream{First: chunk, st: st, cancel: a.cancel, br: r.breakers[t.Provider]}
 		return nil
 	})
 	if err != nil {
@@ -231,7 +266,9 @@ func (a *attempt) classify(providerName string, err error) error {
 	return &provider.Error{Provider: providerName, Timeout: true, Err: err}
 }
 
-func (r *Router) run(ctx context.Context, alias string, call func(*attempt, provider.Provider, config.Target) error) (Meta, error) {
+// run walks the alias's targets. settleOnAnswer says whether a successful call settles
+// the breaker here; streams settle it when they end instead.
+func (r *Router) run(ctx context.Context, alias string, settleOnAnswer bool, call func(*attempt, provider.Provider, config.Target) error) (Meta, error) {
 	var meta Meta
 	targets := r.models[alias]
 	if len(targets) == 0 {
@@ -261,7 +298,9 @@ func (r *Router) run(ctx context.Context, alias string, call func(*attempt, prov
 		a := newAttempt(ctx, fb)
 		err := call(a, p, t)
 		if err == nil {
-			br.Success()
+			if settleOnAnswer {
+				br.Success()
+			}
 			meta.Attempts = append(meta.Attempts, Attempt{Target: t, Outcome: OutcomeOK})
 			meta.Answered = t
 			return meta, nil

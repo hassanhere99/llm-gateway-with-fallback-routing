@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +63,10 @@ func (f *fakeRecorder) Record(ev budget.Event) {
 
 // 1 USD per 1M input tokens and 2 USD per 1M output at "a"; 10 and 20 at "b".
 func budgetServer(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *fakeLimiter) http.Handler {
+	return budgetServerWith(p, fb, rec, lim)
+}
+
+func budgetServerWith(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *fakeLimiter, mutate ...func(*config.Config)) http.Handler {
 	cfg := &config.Config{
 		Server: config.Server{MaxBodyBytes: 1 << 10, RequestTimeout: config.Duration(5 * time.Second)},
 		Models: map[string][]config.Target{
@@ -71,6 +76,9 @@ func budgetServer(p provider.Provider, fb *fakeBudget, rec *fakeRecorder, lim *f
 			"stub/a": {Input: 1_000_000, Output: 2_000_000},
 			"stub/b": {Input: 10_000_000, Output: 20_000_000},
 		},
+	}
+	for _, m := range mutate {
+		m(cfg)
 	}
 	s := New(cfg, map[string]provider.Provider{"stub": p}, testLogger(&bytes.Buffer{}))
 	s.Budget = fb
@@ -276,5 +284,67 @@ func TestSettleFailureIsLoggedNotFatal(t *testing.T) {
 	}
 	if len(rec.events) != 1 {
 		t.Fatal("usage event must be recorded even if settlement fails")
+	}
+}
+
+const streamBody = `{"model":"smart","stream":true,"messages":[{"role":"user","content":"hello world!"}]}`
+
+func TestMidStreamFailureIsRecordedAs502ButClientSees200(t *testing.T) {
+	p := &stubProvider{items: []streamItem{{chunk: textChunk("partial")}, {err: &provider.Error{Provider: "stub", Err: errors.New("reset")}}}}
+	rec := &fakeRecorder{}
+	rr := post(budgetServer(p, &fakeBudget{}, rec, nil), streamBody)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("client status = %d, want 200 (header went out with the first chunk)", rr.Code)
+	}
+	if len(rec.events) != 1 || rec.events[0].StatusCode != http.StatusBadGateway {
+		t.Fatalf("events = %+v, want one with status 502", rec.events)
+	}
+	if rec.events[0].Provider != "stub" {
+		t.Fatalf("provider = %q: the partial answer still came from stub", rec.events[0].Provider)
+	}
+}
+
+func TestStreamClientDisconnectIsRecorded499(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	st := &stubStream{items: []streamItem{{chunk: textChunk("a")}}, ctx: ctx}
+	rec := &fakeRecorder{}
+	h := budgetServer(&streamProvider{stubProvider: &stubProvider{}, st: st}, &fakeBudget{}, rec, nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(streamBody)).WithContext(ctx)
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+	time.AfterFunc(50*time.Millisecond, cancel)
+	<-done
+	if len(rec.events) != 1 || rec.events[0].StatusCode != 499 {
+		t.Fatalf("events = %+v, want one with status 499", rec.events)
+	}
+}
+
+func TestCompletedStreamIsRecorded200(t *testing.T) {
+	p := &stubProvider{items: []streamItem{{chunk: textChunk("ok")}, {err: io.EOF}}}
+	rec := &fakeRecorder{}
+	post(budgetServer(p, &fakeBudget{}, rec, nil), streamBody)
+	if len(rec.events) != 1 || rec.events[0].StatusCode != 200 {
+		t.Fatalf("events = %+v", rec.events)
+	}
+}
+
+// A provider that always cuts its streams after one chunk is unhealthy even though every
+// request starts fine: its breaker must open and requests then fail fast with 503.
+func TestTruncatingProviderOpensBreaker(t *testing.T) {
+	cut := func() *stubProvider {
+		return &stubProvider{items: []streamItem{{chunk: textChunk("a")}, {err: &provider.Error{Provider: "stub", Err: errors.New("reset")}}}}
+	}
+	p := cut()
+	h := budgetServerWith(p, &fakeBudget{}, &fakeRecorder{}, nil, func(c *config.Config) {
+		c.Breaker = config.Breaker{FailureThreshold: 3, Cooldown: config.Duration(time.Minute)}
+	})
+	for i := 0; i < 3; i++ {
+		if rr := post(h, streamBody); rr.Code != http.StatusOK {
+			t.Fatalf("stream %d: status %d", i, rr.Code)
+		}
+	}
+	rr := post(h, streamBody)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("after 3 truncated streams: status %d, want 503 (breaker open)", rr.Code)
 	}
 }

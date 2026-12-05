@@ -107,7 +107,8 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 		// We always ask upstream for usage; the client only sees it if it asked too.
 		if wantUsage || !chunk.IsUsageOnly() {
 			if err := writeEvent(w, rc, chunk); err != nil {
-				return // client is gone
+				used.status = statusClientClosedRequest // client is gone
+				return
 			}
 		}
 		chunk, err = st.Recv()
@@ -118,8 +119,14 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 		}
 		if err != nil {
 			if r := ctx.Err(); r != nil && !errors.Is(r, context.DeadlineExceeded) {
-				return // client disconnected; nobody to tell
+				used.status = statusClientClosedRequest // client disconnected; nobody to tell
+				return
 			}
+			// The client saw 200 and keeps seeing it: the status line went out with the
+			// first chunk. The ledger and metrics record the outcome instead, so a
+			// stream that died upstream is 502 there, not a success.
+			used.status = http.StatusBadGateway
+			st.Fail()
 			s.log.WarnContext(ctx, "stream failed after first byte",
 				"provider", t.Provider, "model", t.Model, "request_id", RequestIDFrom(ctx), "error", err)
 			msg, code := "upstream stream failed", "upstream_stream_error"
