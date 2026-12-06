@@ -109,6 +109,11 @@ In compose, prefix each with `docker compose exec -T gateway /gateway`.
 | Prometheus | http://localhost:9091 |
 | Grafana dashboard | http://localhost:3000/d/llm-gateway (local only: anonymous Viewer, admin password `admin`) |
 
+Shutdown is drain (up to `server.shutdown_timeout`, 20s) then ledger flush (another
+`shutdown_timeout`), so the worst case is about 42s. `compose.yaml` sets `stop_grace_period: 50s` on
+the gateway for that reason; Docker's default 10s would SIGKILL it mid-drain and lose in-flight
+requests and the ledger tail. If you raise `shutdown_timeout`, keep the grace period above twice its value.
+
 Metrics label by team **name** only, never key ids or request ids. `gateway_requests_total{code}`
 is the outcome recorded in the ledger, so a stream that died after its `200` status line is
 counted as `502`. Prompts, completions and API keys are never logged; logs carry only the key prefix

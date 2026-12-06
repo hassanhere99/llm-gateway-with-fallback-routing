@@ -37,6 +37,12 @@ services:
     deploy:
       resources:
         limits: { cpus: "2", memory: 512M }
+    # Worst case of cmd/gateway's shutdown: HTTP drain (shutdown_timeout, 20s) then the
+    # ledger flush (a fresh shutdown_timeout, 20s), plus a second or two for closing Redis,
+    # Postgres and the metrics listener. 20 + 20 + ~2 = ~42s; 50s leaves margin. Docker's
+    # default 10s would SIGKILL mid-drain and lose in-flight requests and the ledger tail.
+    # Keep this above 2 * server.shutdown_timeout if you raise that.
+    stop_grace_period: 50s
     restart: unless-stopped
 
   # Local development only: the default password is public. Never reuse this service
