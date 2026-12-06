@@ -262,6 +262,36 @@ func TestUpstreamErrorBeforeFirstByte(t *testing.T) {
 	}
 }
 
+func TestStreamRoleOnlyThenErrorFailsOver(t *testing.T) {
+	role := &api.ChatChunk{ID: "c", Choices: []api.ChunkChoice{{Delta: api.Delta{Role: api.RoleAssistant}}}}
+	p := &scriptedProvider{scripts: [][]streamItem{
+		{{chunk: role}, {err: &provider.Error{Provider: "stub", StatusCode: 529}}},
+		{{chunk: role}, {chunk: textChunk("hi")}, {err: io.EOF}},
+	}}
+	rr := post(testServer(p), `{"model":"smart","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	body := rr.Body.String()
+	if rr.Code != 200 || rr.Header().Get("X-Gateway-Attempts") != "2" || strings.Contains(body, "upstream_error") ||
+		strings.Count(body, `"role":"assistant"`) != 1 || !strings.Contains(body, `"content":"hi"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Fatalf("status %d headers %v body %s", rr.Code, rr.Header(), body)
+	}
+}
+
+// scriptedProvider serves one script per ChatStream call.
+type scriptedProvider struct {
+	scripts [][]streamItem
+	calls   int
+}
+
+func (p *scriptedProvider) Chat(context.Context, string, *api.ChatRequest) (*api.ChatResponse, error) {
+	return nil, errors.New("not used")
+}
+
+func (p *scriptedProvider) ChatStream(context.Context, string, *api.ChatRequest) (provider.Stream, error) {
+	i := min(p.calls, len(p.scripts)-1)
+	p.calls++
+	return &stubStream{items: append([]streamItem(nil), p.scripts[i]...)}, nil
+}
+
 func TestStreamFailsOnFirstRecv(t *testing.T) {
 	tests := []struct {
 		name  string

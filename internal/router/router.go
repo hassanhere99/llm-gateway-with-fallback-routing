@@ -97,16 +97,20 @@ func (m Meta) Summary() string {
 	return strings.Join(parts, ",")
 }
 
-// Stream is an open upstream stream whose first chunk has already been read.
+// Stream is an open upstream stream that has reached its commit point: Head holds the
+// chunks read so far, the last of which is the first one carrying content, a finish
+// reason or usage. Earlier ones are role-only preambles (Anthropic message_start, OpenAI's
+// opening {"role":"assistant"} delta); they are buffered rather than trusted as "first
+// byte" because an upstream error right after them is common and must still fail over.
 //
-// The provider's breaker is not told anything at first chunk: a provider that answers
+// The provider's breaker is not told anything at the commit point: a provider that answers
 // and then cuts every stream is unhealthy, and a Success there would reset the failure
 // count that Fail is trying to build. The verdict comes at the end: io.EOF from Recv is
 // a Success, Fail is a Failure, and Close without either releases the breaker neutrally
 // (client left). Until then a half-open breaker's probe slot stays taken, bounded by the
 // request timeout.
 type Stream struct {
-	First  *api.ChatChunk
+	Head   []*api.ChatChunk
 	st     provider.Stream
 	cancel context.CancelFunc
 	br     *Breaker
@@ -115,7 +119,7 @@ type Stream struct {
 	resolved bool
 }
 
-// Recv returns the chunks after First, then io.EOF.
+// Recv returns the chunks after Head, then io.EOF.
 func (s *Stream) Recv() (*api.ChatChunk, error) {
 	c, err := s.st.Recv()
 	if errors.Is(err, io.EOF) {
@@ -124,7 +128,7 @@ func (s *Stream) Recv() (*api.ChatChunk, error) {
 	return c, err
 }
 
-// Fail records that the upstream broke the stream after the first chunk, against the
+// Fail records that the upstream broke the stream after the commit point, against the
 // provider's breaker. Call it for upstream faults only, not for a departed client.
 func (s *Stream) Fail() {
 	if !s.resolved {
@@ -204,8 +208,9 @@ func (r *Router) Chat(ctx context.Context, alias string, req *api.ChatRequest) (
 	return resp, meta, nil
 }
 
-// ChatStream returns an open stream whose first chunk has been received. Failover only
-// happens before that point; afterwards the caller owns the stream and must Close it.
+// ChatStream returns an open stream that has reached its commit point (see Stream).
+// Failover only happens before that point; afterwards the caller owns the stream and
+// must Close it.
 func (r *Router) ChatStream(ctx context.Context, alias string, req *api.ChatRequest) (*Stream, Meta, error) {
 	var out *Stream
 	meta, err := r.run(ctx, alias, false, func(a *attempt, p provider.Provider, t config.Target) error {
@@ -213,10 +218,22 @@ func (r *Router) ChatStream(ctx context.Context, alias string, req *api.ChatRequ
 		if err != nil {
 			return err
 		}
-		chunk, err := st.Recv()
+		var head []*api.ChatChunk
+		for {
+			var chunk *api.ChatChunk
+			chunk, err = st.Recv()
+			if err != nil {
+				break
+			}
+			head = append(head, chunk)
+			if carriesPayload(chunk) {
+				break
+			}
+		}
 		if errors.Is(err, io.EOF) {
 			err = &provider.Error{Provider: t.Provider, Message: "upstream stream ended without data"}
 		}
+		// The timer covers the whole wait for the commit point, not just the first chunk.
 		if err == nil && !a.stopTimer() {
 			err = context.DeadlineExceeded // timer fired while the chunk arrived; ctx is already cancelled
 		}
@@ -224,13 +241,26 @@ func (r *Router) ChatStream(ctx context.Context, alias string, req *api.ChatRequ
 			_ = st.Close()
 			return err
 		}
-		out = &Stream{First: chunk, st: st, cancel: a.cancel, br: r.breakers[t.Provider]}
+		out = &Stream{Head: head, st: st, cancel: a.cancel, br: r.breakers[t.Provider]}
 		return nil
 	})
 	if err != nil {
 		return nil, meta, err
 	}
 	return out, meta, nil
+}
+
+// carriesPayload reports whether a chunk is more than a role-only preamble.
+func carriesPayload(c *api.ChatChunk) bool {
+	if c.Usage != nil {
+		return true
+	}
+	for _, ch := range c.Choices {
+		if ch.Delta.Content != "" || ch.FinishReason != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // attempt is the per-target context with its first-byte timer.
@@ -251,7 +281,7 @@ func newAttempt(parent context.Context, firstByte time.Duration) *attempt {
 	return a
 }
 
-// stopTimer is called when the first byte arrives. It returns false if the timer had
+// stopTimer is called at the stream's commit point or when a non-streaming reply arrives. It returns false if the timer had
 // already fired, meaning the context is cancelled and the attempt must count as timed out.
 func (a *attempt) stopTimer() bool { return a.timer.Stop() }
 

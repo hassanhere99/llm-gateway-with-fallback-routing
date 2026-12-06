@@ -263,9 +263,12 @@ not the client's fault — fail over and log loudly).
 Not retryable: 400, 404, 413, 422 — the request itself is bad; another provider will
 reject it too.
 
-**Streaming rule:** the gateway reads the first chunk from upstream *before* writing any
-header to the client. Errors before that point fail over. Once the first byte is sent
-we are committed: a mid-stream upstream failure is reported as a final SSE
+**Streaming rule:** the gateway reads from upstream until the first content-bearing chunk
+(non-empty delta content, a finish reason, or usage) *before* writing any header to the
+client. Role-only preamble chunks (Anthropic `message_start`, OpenAI's opening
+`{"role":"assistant"}` delta) are buffered and replayed in order. Errors or EOF before
+that point fail over, the first-byte timeout and TTFT are measured to it. Once that chunk
+is sent we are committed: a mid-stream upstream failure is reported as a final SSE
 `data: {"error": ...}` event and the stream is closed. Never silently splice two
 providers' outputs together.
 

@@ -22,12 +22,17 @@ type streamItem struct {
 type stubStream struct {
 	ctx    context.Context
 	items  []streamItem
+	stall  bool // wait for ctx instead of EOF once items run out
 	mu     sync.Mutex
 	closed bool
 }
 
 func (s *stubStream) Recv() (*api.ChatChunk, error) {
 	if len(s.items) == 0 {
+		if s.stall {
+			<-s.ctx.Done()
+			return nil, &provider.Error{Provider: "stub", Err: s.ctx.Err()}
+		}
 		return nil, io.EOF
 	}
 	it := s.items[0]
@@ -54,6 +59,7 @@ type stub struct {
 	err     error
 	items   []streamItem // stream chunks after a successful open
 	block   bool
+	stall   bool // streams hang after their scripted items
 	calls   int
 	streams []*stubStream
 	lastCtx context.Context
@@ -83,7 +89,7 @@ func (p *stub) ChatStream(ctx context.Context, _ string, _ *api.ChatRequest) (pr
 	if p.err != nil {
 		return nil, p.err
 	}
-	st := &stubStream{ctx: ctx, items: append([]streamItem(nil), p.items...)}
+	st := &stubStream{ctx: ctx, stall: p.stall, items: append([]streamItem(nil), p.items...)}
 	if p.block {
 		bs := &blockingStream{stubStream: st}
 		p.mu.Lock()
@@ -204,11 +210,71 @@ func TestStreamFirstChunkTimeoutTriggersFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if meta.Summary() != "a/ma:timeout,b/mb:ok" || st.First == nil {
-		t.Fatalf("summary = %q first=%v", meta.Summary(), st.First)
+	if meta.Summary() != "a/ma:timeout,b/mb:ok" || len(st.Head) == 0 {
+		t.Fatalf("summary = %q head=%v", meta.Summary(), st.Head)
 	}
 	if !f.a.streams[0].isClosed() {
 		t.Fatal("abandoned stream not closed")
+	}
+}
+
+func roleChunk() *api.ChatChunk {
+	return &api.ChatChunk{Choices: []api.ChunkChoice{{Delta: api.Delta{Role: api.RoleAssistant}}}}
+}
+
+func TestStreamRoleOnlyChunkIsNotACommitPoint(t *testing.T) {
+	boom := httpErr("a", 529)
+	tests := []struct {
+		name        string
+		a           *stub
+		wantSummary string
+		wantHead    int
+	}{
+		{"role then error fails over", &stub{items: []streamItem{{chunk: roleChunk()}, {err: boom}}}, "a/ma:529,b/mb:ok", 1},
+		{"role then EOF fails over", &stub{items: []streamItem{{chunk: roleChunk()}, {err: io.EOF}}}, "a/ma:network,b/mb:ok", 1},
+		{"role then content commits", &stub{items: []streamItem{{chunk: roleChunk()}, {chunk: chunk("hi")}, {err: io.EOF}}}, "a/ma:ok", 2},
+		{"content first commits alone", &stub{items: []streamItem{{chunk: chunk("hi")}, {err: io.EOF}}}, "a/ma:ok", 1},
+		{"role then usage commits", &stub{items: []streamItem{{chunk: roleChunk()}, {chunk: &api.ChatChunk{Usage: &api.Usage{TotalTokens: 1}}}}}, "a/ma:ok", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, tt.a, &stub{items: []streamItem{{chunk: roleChunk()}, {chunk: chunk("from b")}, {err: io.EOF}}}, time.Second)
+			st, meta, err := f.r.ChatStream(context.Background(), "m", req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			if meta.Summary() != tt.wantSummary {
+				t.Fatalf("summary = %q, want %q", meta.Summary(), tt.wantSummary)
+			}
+			if tt.wantSummary != "a/ma:ok" {
+				if len(st.Head) != 2 || st.Head[1].Choices[0].Delta.Content != "from b" {
+					t.Fatalf("head not from target b: %+v", st.Head)
+				}
+				if !f.a.streams[0].isClosed() {
+					t.Fatal("abandoned stream not closed")
+				}
+				return
+			}
+			if len(st.Head) != tt.wantHead {
+				t.Fatalf("head = %d chunks, want %d", len(st.Head), tt.wantHead)
+			}
+		})
+	}
+}
+
+func TestStreamTimerCoversRolePreamble(t *testing.T) {
+	// The role chunk arrives in time but the content never does: the first-byte timer
+	// must still fire, because it only stops at the commit point.
+	f := newFixture(t, &stub{items: []streamItem{{chunk: roleChunk()}}, stall: true},
+		&stub{items: []streamItem{{chunk: chunk("ok")}, {err: io.EOF}}}, 50*time.Millisecond)
+	st, meta, err := f.r.ChatStream(context.Background(), "m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if meta.Summary() != "a/ma:timeout,b/mb:ok" {
+		t.Fatalf("summary = %q", meta.Summary())
 	}
 }
 

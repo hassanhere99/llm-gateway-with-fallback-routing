@@ -131,9 +131,10 @@ otherwise call it with that target's `first_byte_timeout`.
 | Client cancelled | Stop, no breaker verdict |
 | Every target failed | 502 (504 if all timed out); 503 `all_providers_unavailable` if every circuit was open |
 
-**Streaming rule.** The gateway reads the first chunk from upstream before it writes any
-header to the client. A failure before that point fails over like any other. After the first
-byte the response is committed: a mid-stream upstream failure ends the stream with a final
+**Streaming rule.** The gateway reads from upstream until the first content-bearing chunk
+(content, finish reason or usage; role-only preambles are buffered) before it writes any
+header to the client. A failure before that point fails over like any other. After it
+the response is committed: a mid-stream upstream failure ends the stream with a final
 `data: {"error": ...}` event and the ledger records `502`. Two providers' output is never spliced.
 
 **Circuit breaker.** Per provider: closed, open after `failure_threshold` consecutive failures,
@@ -221,7 +222,7 @@ services it needs), or re-run the workflow from the Actions tab with other `rate
 - **Allow-list request decoding.** Unknown fields (`tools`, `response_format`, `logprobs`, ...) are rejected with a 400 rather than silently dropped, because dropping them would return a subtly wrong answer. The cost is that some OpenAI clients need to be configured not to send them.
 - **No OpenTelemetry.** One service with one outbound hop; request-id-tagged JSON logs plus Prometheus metrics cover it. Add tracing when there is a second service of ours in the path.
 - **Revocation is not instant.** Keys are cached for 30s (unknown keys for 5s) so known keys keep working through a Postgres outage. A revoked key can be used for up to 30s on each instance.
-- **First-byte rule for streams.** Failing over is only safe before the first byte reaches the client; after that, errors are reported in-band. Clients see a `200` that ends in an error event, which is why metrics and the ledger record the real outcome.
+- **First-byte rule for streams.** Failing over is only safe before the first content-bearing chunk reaches the client; after that, errors are reported in-band. Clients see a `200` that ends in an error event, which is why metrics and the ledger record the real outcome.
 - **Half-open probe held for the stream's duration.** A probe that streams slowly keeps the breaker half-open, so other requests skip that provider meanwhile. That is bounded by `request_timeout` and avoids closing a breaker on a provider that cuts streams.
 - **Hand-written breaker, migration runner and token buckets** instead of libraries: each is under ~150 lines, tested, and avoids pulling dependencies for small jobs.
 
