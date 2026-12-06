@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"time"
@@ -146,22 +145,20 @@ func (s *Store) ListAPIKeys(ctx context.Context, teamID string) ([]APIKey, error
 	return out, rows.Err()
 }
 
-// LookupKey resolves a key hash to its principal. Revoked keys yield ErrNotFound. The
-// budget is converted to micro-USD in SQL so Go never handles a decimal or a float.
+// LookupKey resolves a key hash to its principal. Revoked keys yield ErrNotFound.
+// Lookup is by the indexed SHA-256 of a 256-bit random key, so no constant-time compare
+// is needed: the timing of an index probe on a hash reveals nothing useful. The budget
+// is converted to micro-USD in SQL so Go never handles a decimal or a float.
 func (s *Store) LookupKey(ctx context.Context, hash [32]byte) (auth.Principal, error) {
 	var p auth.Principal
-	var got []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT k.id::text, k.prefix, k.key_hash, t.id::text, t.name,
+		`SELECT k.id::text, k.prefix, t.id::text, t.name,
 		        (t.monthly_budget_usd * 1000000)::bigint, t.rpm_limit, t.tpm_limit
 		 FROM api_keys k JOIN teams t ON t.id = k.team_id
 		 WHERE k.key_hash = $1 AND k.revoked_at IS NULL`, hash[:]).
-		Scan(&p.KeyID, &p.KeyPrefix, &got, &p.TeamID, &p.TeamName, &p.MonthlyBudgetMicroUSD, &p.RPMLimit, &p.TPMLimit)
+		Scan(&p.KeyID, &p.KeyPrefix, &p.TeamID, &p.TeamName, &p.MonthlyBudgetMicroUSD, &p.RPMLimit, &p.TPMLimit)
 	if err != nil {
 		return auth.Principal{}, mapErr("looking up key", err)
-	}
-	if subtle.ConstantTimeCompare(got, hash[:]) != 1 {
-		return auth.Principal{}, ErrNotFound
 	}
 	return p, nil
 }

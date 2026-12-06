@@ -230,7 +230,8 @@ CREATE INDEX usage_events_team_month ON usage_events (team_id, created_at);
 
 API keys: `lgw_` + 32 random bytes base62/base64url. Shown once at creation, only the
 SHA-256 is stored (a slow hash is unnecessary for 256-bit random secrets). Lookup is by
-hash, compared with `subtle.ConstantTimeCompare` after the indexed fetch.
+the indexed hash. No constant-time compare is needed: the key is 256 bits of randomness
+and the timing of an index lookup on its hash leaks nothing useful.
 
 Redis keys (all with TTL so nothing leaks forever):
 
