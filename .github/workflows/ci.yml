@@ -23,6 +23,14 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      # Run through `go run` (not a go.mod dependency) so it always has the current
+      # vulnerability database and Go's own standard-library fixes.
+      # Advisory for now: the pinned pgx v5.8.0 and x/text v0.29.0 (kept for Go 1.24
+      # compatibility) have known advisories. See "Known advisories" in the README. Remove
+      # continue-on-error once the dependencies are bumped together with the go directive.
+      - name: govulncheck
+        continue-on-error: true
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   test:
     runs-on: ubuntu-latest

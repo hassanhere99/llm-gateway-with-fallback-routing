@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -128,5 +130,43 @@ func TestAccessLogFields(t *testing.T) {
 		if _, ok := line[k]; !ok {
 			t.Errorf("missing field %q in %v", k, line)
 		}
+	}
+}
+
+func TestBodyLimitAppliesToEveryRoute(t *testing.T) {
+	h := bodyLimit(8)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}
+	}))
+	for _, tt := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodPost, "/v1/chat/completions", strings.Repeat("x", 9), http.StatusRequestEntityTooLarge},
+		{http.MethodPost, "/any/future/route", strings.Repeat("x", 9), http.StatusRequestEntityTooLarge},
+		{http.MethodPost, "/v1/chat/completions", "12345678", http.StatusOK},
+		{http.MethodGet, "/healthz", "", http.StatusOK},
+	} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)))
+		if rr.Code != tt.want {
+			t.Errorf("%s %s (%d bytes): status %d, want %d", tt.method, tt.path, len(tt.body), rr.Code, tt.want)
+		}
+	}
+}
+
+func TestHTTPServerLimits(t *testing.T) {
+	srv := New(&config.Config{}, nil, testLogger(&bytes.Buffer{}), metrics.New()).HTTP()
+	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.IdleTimeout == 0 {
+		t.Errorf("missing read/idle timeouts: %+v", srv)
+	}
+	if srv.MaxHeaderBytes != maxHeaderBytes {
+		t.Errorf("MaxHeaderBytes = %d, want %d", srv.MaxHeaderBytes, maxHeaderBytes)
+	}
+	if srv.WriteTimeout != 0 {
+		t.Error("WriteTimeout must stay unset: it would cut off long SSE streams")
 	}
 }

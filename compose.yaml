@@ -28,6 +28,21 @@ services:
       timeout: 3s
       retries: 5
       start_period: 3s
+    # Hardening: nothing writes to the image filesystem, nothing needs a capability, and
+    # no process may gain privileges (the image already runs as nonroot).
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 512M }
+    # Worst case of cmd/gateway's shutdown: HTTP drain (shutdown_timeout, 20s) then the
+    # ledger flush (a fresh shutdown_timeout, 20s), plus a second or two for closing Redis,
+    # Postgres and the metrics listener. 20 + 20 + ~2 = ~42s; 50s leaves margin. Docker's
+    # default 10s would SIGKILL mid-drain and lose in-flight requests and the ledger tail.
+    # Keep this above 2 * server.shutdown_timeout if you raise that.
+    stop_grace_period: 50s
     restart: unless-stopped
 
   # Local development only: the default password is public. Never reuse this service
@@ -70,6 +85,10 @@ services:
     command: ["migrate"]
     environment:
       DATABASE_URL: *database_url
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     depends_on:
       postgres:
         condition: service_healthy
@@ -79,6 +98,8 @@ services:
     entrypoint: ["/fakeprovider"]
     environment:
       FAKE_ADDR: ":8081"
+      # Fixed upstream latency; 0 for the default stack, set by scripts/loadtest.sh.
+      FAKE_LATENCY: ${FAKE_LATENCY:-0}
     ports:
       - "8091:8081"
     healthcheck:
@@ -87,6 +108,15 @@ services:
       timeout: 3s
       retries: 5
       start_period: 2s
+    # Hardening: nothing writes to the image filesystem, nothing needs a capability, and
+    # no process may gain privileges (the image already runs as nonroot).
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 128M }
     restart: unless-stopped
 
   fakeprovider-b:
@@ -94,6 +124,8 @@ services:
     entrypoint: ["/fakeprovider"]
     environment:
       FAKE_ADDR: ":8081"
+      # Fixed upstream latency; 0 for the default stack, set by scripts/loadtest.sh.
+      FAKE_LATENCY: ${FAKE_LATENCY:-0}
     ports:
       - "8092:8081"
     healthcheck:
@@ -102,6 +134,15 @@ services:
       timeout: 3s
       retries: 5
       start_period: 2s
+    # Hardening: nothing writes to the image filesystem, nothing needs a capability, and
+    # no process may gain privileges (the image already runs as nonroot).
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 128M }
     restart: unless-stopped
 
   # Host port 9091 because the gateway's own metrics port is published on 9090.
@@ -139,6 +180,20 @@ services:
     depends_on:
       - prometheus
     restart: unless-stopped
+
+  # Load and chaos tests: `make loadtest` / `make chaos` (scripts/loadtest.sh sets up the
+  # team and key and passes GATEWAY_KEY). Not part of the default stack.
+  k6:
+    image: grafana/k6:2.1.0
+    profiles: ["loadtest"]
+    volumes:
+      - ./loadtest:/loadtest:ro
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      FAKE_A_URL: http://fakeprovider-a:8081
+    depends_on:
+      gateway:
+        condition: service_healthy
 
   # Opt-in local models: docker compose --profile ollama up. Not a dependency of the
   # default stack.

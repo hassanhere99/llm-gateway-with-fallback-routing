@@ -26,8 +26,7 @@ const (
 	// max_tokens: Anthropic requires the field, OpenAI does not.
 	defaultMaxTokens = 4096
 
-	errorBodyLimit   = 1024
-	maxResponseBytes = 32 << 20
+	errorBodyLimit = 1024
 )
 
 // Client talks to one Anthropic Messages API endpoint.
@@ -246,7 +245,7 @@ func (c *Client) Chat(ctx context.Context, model string, req *api.ChatRequest) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var mr messageResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&mr); err != nil {
+	if err := json.NewDecoder(provider.LimitBody(resp.Body)).Decode(&mr); err != nil {
 		pe := c.netError(ctx, err)
 		pe.Message = "invalid response body"
 		return nil, pe

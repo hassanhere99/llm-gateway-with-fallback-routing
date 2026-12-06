@@ -301,3 +301,26 @@ func TestStreamTimeoutMidStream(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestChatRejectsOversizedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"`)
+		chunk := strings.Repeat("a", 1<<20)
+		for range provider.MaxResponseBytes/len(chunk) + 1 {
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+		}
+		_, _ = io.WriteString(w, `"}}]}`)
+	}))
+	defer srv.Close()
+
+	_, err := New("openai", srv.URL, "").Chat(context.Background(), "m", testReq())
+	if !errors.Is(err, provider.ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge", err)
+	}
+	var pe *provider.Error
+	if !errors.As(err, &pe) || pe.StatusCode != 0 {
+		t.Fatalf("err = %#v, want a status-0 provider.Error so the router fails over", err)
+	}
+}

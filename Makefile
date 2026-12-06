@@ -1,4 +1,4 @@
-.PHONY: build run run-fake run-fake-b test test-integration migrate lint fmt up down logs smoke metrics-check
+.PHONY: build run run-fake run-fake-b test test-integration migrate lint fmt up down logs smoke metrics-check loadtest chaos
 
 build:
 	go build -trimpath -o bin/gateway ./cmd/gateway
@@ -46,3 +46,11 @@ smoke:
 
 metrics-check:
 	scripts/metrics_check.sh
+
+# k6 against the compose stack with 50ms fake upstreams; see README "Results". Tunables are
+# documented at the top of scripts/loadtest.sh (RATE, DURATION, FAKE_LATENCY, ...).
+loadtest:
+	scripts/loadtest.sh load
+
+chaos:
+	scripts/loadtest.sh chaos

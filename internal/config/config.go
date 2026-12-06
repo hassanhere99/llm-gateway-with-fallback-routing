@@ -296,6 +296,12 @@ func (c *Config) validateProviders() []error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			errs = append(errs, fmt.Errorf("providers.%s.base_url %q must be an http(s) URL", name, p.BaseURL))
 		}
+		// Without a key these providers send an empty credential, so every call 401s and
+		// the client sees a 502. Self-hosted OpenAI-compatible servers legitimately run
+		// without one, hence the host check.
+		if p.APIKeyEnv == "" && err == nil && (p.Type == TypeAnthropic || (p.Type == TypeOpenAI && u.Hostname() == "api.openai.com")) {
+			errs = append(errs, fmt.Errorf("providers.%s.api_key_env is required for %s", name, p.BaseURL))
+		}
 		if p.APIKeyEnv != "" && os.Getenv(p.APIKeyEnv) == "" {
 			errs = append(errs, fmt.Errorf("providers.%s.api_key_env: environment variable %s is empty or unset", name, p.APIKeyEnv))
 		}

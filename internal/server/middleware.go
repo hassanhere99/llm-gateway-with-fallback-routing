@@ -152,3 +152,16 @@ func accessLog(log *slog.Logger) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// bodyLimit caps the request body of every route, so a handler added later cannot forget
+// it. Handlers see the overflow as a *http.MaxBytesError when they read.
+func bodyLimit(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil && r.Body != http.NoBody {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

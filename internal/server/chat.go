@@ -22,7 +22,6 @@ const typeInvalidRequest = "invalid_request_error"
 const statusClientClosedRequest = 499
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.Server.MaxBodyBytes)
 	req, err := api.DecodeChatRequest(r.Body)
 	if err == nil {
 		err = req.Validate()
@@ -79,8 +78,8 @@ func (s *Server) serveChat(ctx context.Context, w http.ResponseWriter, req *api.
 }
 
 func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *api.ChatRequest, used *usage) {
-	// The router returns only once the first chunk is in hand, so no header has gone out
-	// yet and failing over to another target was still possible.
+	// The router returns only once a content-bearing chunk is in hand, so no header has
+	// gone out yet and failing over to another target was still possible.
 	st, meta, err := s.router.ChatStream(ctx, req.Model, req)
 	s.logAttempts(ctx, req.Model, meta)
 	used.meta = meta
@@ -101,8 +100,13 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 	rc := http.NewResponseController(w)
 	wantUsage := req.WantsUsage()
 
-	chunk := st.First
+	// Head is the buffered preamble plus the commit chunk; replay it before reading on.
+	head := st.Head
+	var chunk *api.ChatChunk
 	for {
+		if len(head) > 0 {
+			chunk, head = head[0], head[1:]
+		}
 		// Count before writing: a client that disconnects mid-write still consumed these.
 		used.observeChunk(chunk)
 		// We always ask upstream for usage; the client only sees it if it asked too.
@@ -111,6 +115,9 @@ func (s *Server) serveStream(ctx context.Context, w http.ResponseWriter, req *ap
 				used.status = statusClientClosedRequest // client is gone
 				return
 			}
+		}
+		if len(head) > 0 {
+			continue
 		}
 		chunk, err = st.Recv()
 		if errors.Is(err, io.EOF) {

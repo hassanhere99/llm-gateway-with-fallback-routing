@@ -52,7 +52,7 @@ func New() *Metrics {
 		Registry:       reg,
 		Requests:       f("gateway_requests_total", "Finished chat requests by outcome status as recorded in the ledger.", "team", "alias", "provider", "code"),
 		Duration:       h("gateway_request_duration_seconds", "Chat request duration.", []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 120}),
-		TTFT:           h("gateway_time_to_first_token_seconds", "Time until the first streamed chunk reached the gateway, including failover.", []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20}),
+		TTFT:           h("gateway_time_to_first_token_seconds", "Time until the first content-bearing streamed chunk reached the gateway, including failover.", []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20}),
 		Tokens:         f("gateway_tokens_total", "Tokens billed, prompt and completion.", "team", "provider", "kind"),
 		CostUSD:        f("gateway_cost_usd_total", "Cost in USD.", "team", "provider"),
 		Failovers:      f("gateway_failovers_total", "Attempts that failed over to the next target.", "alias", "from_provider", "reason"),
@@ -111,6 +111,7 @@ func (m *Metrics) HTTP(addr string) *http.Server {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 }
 

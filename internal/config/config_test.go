@@ -171,7 +171,11 @@ func TestLoad(t *testing.T) {
 		{name: "price missing output", yaml: "pricing:\n  fake/m: { input: 1 }\n", wantErr: "both input and output"},
 		{name: "price unknown field", yaml: "pricing:\n  fake/m: { input: 1, output: 1, cached: 1 }\n", wantErr: "cached"},
 		{name: "price not a mapping", yaml: "pricing:\n  fake/m: 3\n", wantErr: "mapping"},
-		{name: "anthropic type accepted", yaml: "providers:\n  a: { type: anthropic, base_url: \"https://api.anthropic.com\" }\n"},
+		{name: "anthropic type accepted", yaml: "providers:\n  a: { type: anthropic, base_url: \"https://api.anthropic.com\", api_key_env: TEST_GW_KEY }\n"},
+		{name: "anthropic without key", yaml: "providers:\n  a: { type: anthropic, base_url: \"https://api.anthropic.com\" }\n", wantErr: "api_key_env is required"},
+		{name: "anthropic proxy without key", yaml: "providers:\n  a: { type: anthropic, base_url: \"http://proxy.internal\" }\n", wantErr: "api_key_env is required"},
+		{name: "openai.com without key", yaml: "providers:\n  o: { type: openai, base_url: \"https://api.openai.com/v1\" }\n", wantErr: "api_key_env is required"},
+		{name: "openai-compatible without key accepted", yaml: "providers:\n  o: { type: openai, base_url: \"http://ollama:11434/v1\" }\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
