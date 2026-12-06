@@ -214,12 +214,38 @@ func buildProviders(cfg *config.Config) (map[string]provider.Provider, error) {
 	return out, nil
 }
 
+const defaultPort = "8080"
+
+// healthcheckPort picks the port to probe: an explicit GATEWAY_HEALTHCHECK_ADDR (a port)
+// wins, otherwise the port of server.addr from the config the container was started
+// with, so a non-default addr does not leave the container permanently unhealthy.
+func healthcheckPort() string {
+	if p := os.Getenv("GATEWAY_HEALTHCHECK_ADDR"); p != "" {
+		return p
+	}
+	path := os.Getenv("GATEWAY_CONFIG")
+	if path == "" {
+		path = "config.yaml"
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return defaultPort
+	}
+	return portOf(cfg.Server.Addr)
+}
+
+// portOf extracts the port from a listen address such as ":8080" or "0.0.0.0:9000".
+func portOf(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return defaultPort
+	}
+	return port
+}
+
 // healthcheck exists because the distroless image has no curl for Docker HEALTHCHECK.
 func healthcheck() error {
-	addr := os.Getenv("GATEWAY_HEALTHCHECK_ADDR")
-	if addr == "" {
-		addr = "8080"
-	}
+	addr := healthcheckPort()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", addr)+"/healthz", nil)
