@@ -237,3 +237,32 @@ func TestTeamsAndKeysRoundTrip(t *testing.T) {
 		t.Fatalf("ListAPIKeys: %+v %v", keys, err)
 	}
 }
+
+func TestUnlockOrDropClosesConnectionWhenUnlockFails(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+
+	// Lock held: unlock succeeds and the connection goes back to the pool.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrateLockKey); err != nil {
+		t.Fatal(err)
+	}
+	unlockOrDrop(conn)
+	conn.Release()
+	base := pool.Stat().TotalConns()
+
+	// Lock not held: pg_advisory_unlock returns false, the same "still unsafe to reuse"
+	// signal as an error, so the connection must be closed rather than pooled.
+	conn, err = pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlockOrDrop(conn)
+	conn.Release()
+	if got := pool.Stat().TotalConns(); got >= base {
+		t.Fatalf("total conns after failed unlock = %d, want fewer than %d (connection was pooled)", got, base)
+	}
+}

@@ -60,16 +60,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("acquiring connection: %w", err)
 	}
-	defer conn.Release()
+	defer conn.Release() // no-op once unlockOrDrop has hijacked the connection
 
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrateLockKey); err != nil {
 		return nil, fmt.Errorf("taking migration lock: %w", err)
 	}
-	defer func() {
-		// Background ctx: the lock must be released even if ctx was canceled. Closing
-		// the connection would also release it, so a failure here is not fatal.
-		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrateLockKey)
-	}()
+	defer unlockOrDrop(conn)
 
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    int PRIMARY KEY,
@@ -117,6 +113,21 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]int, error) {
 		done = append(done, m.version)
 	}
 	return done, nil
+}
+
+// unlockOrDrop releases the session-level advisory lock. If that fails, Release would
+// hand a connection that still holds the lock back to the pool, and the next migrator
+// (or any later Acquire on it) would block or inherit the lock. Hijack takes the
+// connection out of the pool without closing it, so we can close it ourselves: the
+// server drops a session's advisory locks when the session ends. Release afterwards is a
+// no-op. Background ctx because the lock must go even if the caller's ctx was canceled.
+func unlockOrDrop(conn *pgxpool.Conn) {
+	var unlocked bool
+	err := conn.QueryRow(context.Background(), "SELECT pg_advisory_unlock($1)", migrateLockKey).Scan(&unlocked)
+	if err == nil && unlocked {
+		return
+	}
+	_ = conn.Hijack().Close(context.Background())
 }
 
 func applyOne(ctx context.Context, conn *pgxpool.Conn, m migration) error {
